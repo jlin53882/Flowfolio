@@ -9,6 +9,15 @@
   </head>
   <body>
     <div id="app"></div>
+    <script>
+      // 開站畫面是總覽時，和程式檔同時開始讀資料，少等一次網路往返。日期算法同 utils/format.js。
+      if (["", "#/dashboard"].includes(location.hash)) {
+        const day = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+        const path = `/api/v1/dashboard?month=${day.slice(0, 7)}&selected_date=${day}`;
+        window.__early = { [path]: fetch(path, { cache: "no-store" }) };
+        window.__early[path].catch(() => {});
+      }
+    </script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

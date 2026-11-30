@@ -489,3 +489,13 @@ test("更新失敗時保留上次資料並提示", async ({ page }) => {
   await expect(page.locator(".toast", { hasText: "上次讀到的資料" })).toBeVisible();
   await expect(page.getByText("保留我")).toBeVisible();
 });
+
+test("開站只讀一次總覽資料", async ({ page }) => {
+  await mockApi(page);
+  const requests = [];
+  page.on("request", (request) => { if (request.url().includes("/api/v1/dashboard")) requests.push(request.url()); });
+  await page.goto("/");
+  await expect(page.locator(".stat-card")).toHaveCount(4);
+  await page.waitForTimeout(600);
+  expect(requests).toHaveLength(1);
+});

@@ -863,9 +863,27 @@ async function uploadPhotos(work, files) {
 
 const portfolioKey = (term = "") => `/api/v1/portfolio?search=${encodeURIComponent(term)}`;
 
+// 閒置時先抓使用者接下來最可能打開的圖片；省流量模式下不預抓。
+const preloaded = new Set();
+const whenIdle = (task) => (window.requestIdleCallback || ((run) => window.setTimeout(run, 200)))(task);
+
+function preloadImage(url) {
+  if (!url || preloaded.has(url) || navigator.connection?.saveData) return;
+  preloaded.add(url);
+  new Image().src = url;
+}
+
+function preloadAlbums(works) {
+  works.slice(0, 4).forEach(({ media = [] }) => {
+    preloadImage(media[0]?.view_url);
+    media.slice(0, 6).forEach((item) => preloadImage(item.thumb_url));
+  });
+}
+
 function renderPortfolioGrid(grid, key, entry, edit, remove) {
   grid.replaceChildren(); if (!entry.items.length) { grid.append(emptyState("還沒有作品")); return; }
-  renderList(grid, key, entry, (item) => { const cardNode = el("article", { className: "portfolio-card" }); const visual = el("div", { className: "portfolio-visual" }); if (item.media?.length) { const open = el("button", { className: "portfolio-open", type: "button", "aria-label": `查看「${item.project}」的 ${item.media.length} 張圖片` }); open.append(el("img", { src: item.media[0].card_url || item.media[0].url, alt: item.project, loading: "lazy", decoding: "async" })); open.addEventListener("click", () => openImageViewer(item.media, 0)); visual.append(open); visual.append(el("span", { className: "media-count", text: `${item.media.length} 張` })); } else visual.append(el("span", { className: "visual-placeholder", text: "尚無圖片" }), el("small", { className: "visual-hint", text: "按「編輯」可補上圖片" })); const body = el("div", { className: "portfolio-body" }); body.append(el("div", { className: "c-eyebrow", text: item.category }), el("h3", { text: item.project }), el("p", { text: item.content || "尚未填寫內容" }), el("small", { className: "muted", text: dateText(item.date) })); const actions = el("div", { className: "actions" }); actions.append(button("編輯", "ghost small", () => edit(item)), button("刪除", "danger small", () => remove(item))); if (uploading.has(item.id)) visual.append(el("span", { className: "upload-badge", role: "status", text: "圖片上傳中…" })); body.append(actions); cardNode.append(visual, body); markPending(cardNode, item); return cardNode; });
+  whenIdle(() => preloadAlbums(entry.items));
+  renderList(grid, key, entry, (item) => { const cardNode = el("article", { className: "portfolio-card" }); const visual = el("div", { className: "portfolio-visual" }); if (item.media?.length) { const open = el("button", { className: "portfolio-open", type: "button", "aria-label": `查看「${item.project}」的 ${item.media.length} 張圖片` }); open.append(el("img", { src: item.media[0].card_url || item.media[0].url, alt: item.project, loading: "lazy", decoding: "async" })); open.addEventListener("click", () => openImageViewer(item.media, 0)); ["pointerdown", "focus"].forEach((type) => open.addEventListener(type, () => preloadImage(item.media[0].view_url))); visual.append(open); visual.append(el("span", { className: "media-count", text: `${item.media.length} 張` })); } else visual.append(el("span", { className: "visual-placeholder", text: "尚無圖片" }), el("small", { className: "visual-hint", text: "按「編輯」可補上圖片" })); const body = el("div", { className: "portfolio-body" }); body.append(el("div", { className: "c-eyebrow", text: item.category }), el("h3", { text: item.project }), el("p", { text: item.content || "尚未填寫內容" }), el("small", { className: "muted", text: dateText(item.date) })); const actions = el("div", { className: "actions" }); actions.append(button("編輯", "ghost small", () => edit(item)), button("刪除", "danger small", () => remove(item))); if (uploading.has(item.id)) visual.append(el("span", { className: "upload-badge", role: "status", text: "圖片上傳中…" })); body.append(actions); cardNode.append(visual, body); markPending(cardNode, item); return cardNode; });
 }
 
 function openImageViewer(media, index) {
@@ -878,6 +896,7 @@ function openImageViewer(media, index) {
   const thumbs = media.map((item, position) => {
     const thumb = el("button", { className: "viewer-thumb", type: "button", "aria-label": `第 ${position + 1} 張` }, [el("img", { src: item.thumb_url || item.url, alt: "", loading: "lazy", decoding: "async" })]);
     thumb.addEventListener("click", () => show(position));
+    thumb.addEventListener("pointerdown", () => preloadImage(item.view_url));
     strip.append(thumb);
     return thumb;
   });

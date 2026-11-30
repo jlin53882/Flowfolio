@@ -13,7 +13,11 @@ export async function api(path, options = {}) {
     request.headers["Content-Type"] = "application/json";
     request.body = JSON.stringify(request.body);
   }
-  const response = await fetch(path, { ...request, cache: "no-store" });
+  const send = () => fetch(path, { ...request, cache: "no-store" });
+  // index.html 預先發出的讀取只能用一次；它失敗就照常重送。
+  const early = !request.method && window.__early?.[path];
+  if (early) delete window.__early[path];
+  const response = await (early ? early.catch(send) : send());
   if (response.status === 204) return null;
   const contentType = response.headers.get("content-type") || "";
   const payload = contentType.includes("application/json")
