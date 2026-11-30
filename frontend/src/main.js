@@ -1,4 +1,5 @@
 import { api, ApiError } from "./api/client.js";
+import { loadList, loadMore } from "./api/store.js";
 import { dateText, duration, hours, money, monthOf, today } from "./utils/format.js";
 import "./styles/main.css";
 
@@ -71,15 +72,7 @@ function onSubmit(form, task) {
 }
 
 // 進入編輯／取消編輯只換表單內容，清單沿用剛讀到的資料，不必再等一次網路。
-const listCache = new Map();
 let reuseData = false;
-
-async function fetchList(path) {
-  if (reuseData && listCache.has(path)) return listCache.get(path);
-  const data = await api(path);
-  listCache.set(path, data);
-  return data;
-}
 
 function rerenderLocal() {
   reuseData = true;
@@ -98,21 +91,34 @@ function onSearchInput(input, run) {
   input.addEventListener("compositionend", run);
 }
 
-// 長清單分批畫：先畫第一批，捲到接近底部（或按「顯示更多」）再接著畫。
-function renderInBatches(host, items, create, footer = host, size = 40) {
-  let next = 0;
-  const more = button("顯示更多", "ghost small load-more", () => append());
-  const observer = new IntersectionObserver((entries) => { if (entries.some((entry) => entry.isIntersecting)) append(); }, { rootMargin: "600px" });
-  function append() {
-    host.append(...items.slice(next, next + size).map(create));
-    next += size;
-    observer.disconnect();
-    if (next >= items.length) { more.remove(); return; }
-    more.textContent = `顯示更多（尚有 ${items.length - next} 筆）`;
+// 長清單分頁：先畫已載入的項目，捲到接近底部（或按「顯示更多」）再向伺服器要下一頁。
+function renderList(host, key, entry, create, footer = host) {
+  host.append(...entry.items.map(create));
+  let busy = false;
+  const more = button("顯示更多", "ghost small load-more", () => loadNext());
+  const observer = new IntersectionObserver((entries) => { if (entries.some((item) => item.isIntersecting)) loadNext(); }, { rootMargin: "600px" });
+  function update() {
+    const remaining = entry.total - entry.items.length;
+    if (remaining <= 0) { more.remove(); return; }
+    more.textContent = `顯示更多（尚有 ${remaining} 筆）`;
     footer.append(more);
     observer.observe(more);
   }
-  append();
+  async function loadNext() {
+    if (busy) return;
+    busy = true;
+    observer.disconnect();
+    try {
+      const added = await loadMore(key);
+      if (!more.isConnected) return;
+      host.append(...added.map(create));
+      if (added.length) update(); else more.remove();
+    } catch (error) {
+      toast(formatError(error), "error");
+      more.textContent = "載入失敗，再試一次";
+    } finally { busy = false; }
+  }
+  update();
 }
 
 function field(label, type, name, value = "", options = {}) {
@@ -461,15 +467,14 @@ async function renderWorks(outlet) {
   const begin = latestOnly();
   async function load() {
     const isLatest = begin();
+    const key = `/api/v1/works?${workFilterQuery()}`;
     try {
-      const items = await fetchList(`/api/v1/works?${workFilterQuery()}`);
+      const entry = await loadList(key, { local: reuseData });
       if (!isLatest()) return;
-      const income = items.reduce((total, item) => total + Number(item.income || 0), 0);
-      const totalHours = items.reduce((total, item) => total + Number(item.hours || 0), 0);
       const { from, to } = state.workFilter;
       const range = from || to ? `${from ? monthText(from) : "最早"} ～ ${to ? monthText(to) : "最新"}` : "全部期間";
-      summary.textContent = `${range} · 共 ${items.length} 筆 · 收入 ${money(income)} · ${totalHours.toFixed(2)} 小時`;
-      renderWorkTable(list, items);
+      summary.textContent = `${range} · 共 ${entry.total} 筆 · 收入 ${money(entry.income)} · ${(entry.work_minutes / 60).toFixed(2)} 小時`;
+      renderWorkTable(list, key, entry);
     } catch (error) { if (isLatest()) list.replaceChildren(emptyState(formatError(error), button("再試一次", "button secondary", load))); }
   }
   [fromInput, toInput].forEach((input) => input.addEventListener("change", () => { syncFilter(); load(); }));
@@ -477,9 +482,9 @@ async function renderWorks(outlet) {
   await load();
 }
 
-function renderWorkTable(container, items) {
+function renderWorkTable(container, key, entry) {
   const filtered = state.workFilter.from || state.workFilter.to || state.workFilter.search;
-  if (!items.length) { container.replaceChildren(emptyState(filtered ? "這個篩選條件下沒有工作紀錄" : "還沒有工作紀錄")); return; }
+  if (!entry.items.length) { container.replaceChildren(emptyState(filtered ? "這個篩選條件下沒有工作紀錄" : "還沒有工作紀錄")); return; }
   const table = el("table", { className: "work-table" });
   const head = el("thead", {});
   head.append(el("tr", {}, ["日期", "工作", "類型", "收入", "時數", "操作"].map((text, index) => el("th", { text, scope: "col", className: ["cell-date", "cell-name", "cell-type", "cell-income numeric", "cell-hours numeric", "cell-actions"][index] }))));
@@ -502,7 +507,7 @@ function renderWorkTable(container, items) {
     return row;
   };
   table.append(body); container.replaceChildren(table);
-  renderInBatches(body, items, createRow, container);
+  renderList(body, key, entry, createRow, container);
 }
 
 function todoForm(editing = null) {
@@ -518,7 +523,7 @@ async function renderTodos(outlet) {
   const listCard = card("待辦清單", "按日期與時間排序。"); const list = el("div", { className: "stack-list" }); listCard.append(list); layout.append(formCard, listCard); frame.append(layout); outlet.replaceChildren(frame);
   const form = frame.querySelector("#todo-form");
   onSubmit(form, async () => { const body = { date: getValue(form, '[name="date"]'), time: getValue(form, '[name="time"]') || null, title: getValue(form, '[name="title"]'), location: getValue(form, '[name="location"]') }; try { await api(state.todoEditing ? `/api/v1/todos/${state.todoEditing.id}` : "/api/v1/todos", { method: state.todoEditing ? "PATCH" : "POST", body }); toast("待辦已儲存"); state.todoEditing = null; renderShell(); } catch (error) { toast(formatError(error), "error"); } });
-  try { const items = await fetchList("/api/v1/todos"); list.replaceChildren(); if (!items.length) list.append(emptyState("目前沒有待辦")); else renderInBatches(list, items, (item) => { const row = el("div", { className: `list-row ${item.completed ? "is-done" : ""}` }); const check = el("input", { type: "checkbox" }); check.checked = item.completed; check.addEventListener("change", async () => { check.disabled = true; try { await api(`/api/v1/todos/${item.id}`, { method: "PATCH", body: { completed: check.checked } }); renderShell(); } catch (error) { check.checked = item.completed; check.disabled = false; toast(formatError(error), "error"); } }); row.append(check, el("div", { className: "row-main" }, [el("strong", { text: item.title }), el("small", { text: `${dateText(item.date)}${item.time ? ` · ${item.time}` : ""}${item.location ? ` · ${item.location}` : ""}` })]), button("編輯", "button ghost small", () => { state.todoEditing = item; rerenderLocal(); }), button("刪除", "button danger small", async () => { if (!confirm("確定要刪除這個待辦嗎？")) return; try { await api(`/api/v1/todos/${item.id}`, { method: "DELETE" }); toast("待辦已刪除"); renderShell(); } catch (error) { toast(formatError(error), "error"); } })); return row; }); } catch (error) { list.replaceChildren(emptyState(formatError(error))); }
+  try { const key = "/api/v1/todos"; const entry = await loadList(key, { local: reuseData }); list.replaceChildren(); if (!entry.items.length) list.append(emptyState("目前沒有待辦")); else renderList(list, key, entry, (item) => { const row = el("div", { className: `list-row ${item.completed ? "is-done" : ""}` }); const check = el("input", { type: "checkbox" }); check.checked = item.completed; check.addEventListener("change", async () => { check.disabled = true; try { await api(`/api/v1/todos/${item.id}`, { method: "PATCH", body: { completed: check.checked } }); renderShell(); } catch (error) { check.checked = item.completed; check.disabled = false; toast(formatError(error), "error"); } }); row.append(check, el("div", { className: "row-main" }, [el("strong", { text: item.title }), el("small", { text: `${dateText(item.date)}${item.time ? ` · ${item.time}` : ""}${item.location ? ` · ${item.location}` : ""}` })]), button("編輯", "button ghost small", () => { state.todoEditing = item; rerenderLocal(); }), button("刪除", "button danger small", async () => { if (!confirm("確定要刪除這個待辦嗎？")) return; try { await api(`/api/v1/todos/${item.id}`, { method: "DELETE" }); toast("待辦已刪除"); renderShell(); } catch (error) { toast(formatError(error), "error"); } })); return row; }); } catch (error) { list.replaceChildren(emptyState(formatError(error))); }
 }
 
 function goalForm(editing = null) {
@@ -587,19 +592,19 @@ async function renderGoals(outlet) {
   });
 
   async function load() {
-    try {
-      const items = await fetchList("/api/v1/goals");
-      activeList.replaceChildren(); achievedList.replaceChildren();
-      const activeItems = items.filter((item) => item.status === "active");
-      const achievedItems = items.filter((item) => item.status === "completed");
-      if (!activeItems.length) activeList.append(emptyState("目前沒有進行中的目標"));
-      if (!achievedItems.length) achievedList.append(emptyState("還沒有已達成的目標"));
-      if (activeItems.length) renderInBatches(activeList, activeItems, (item) => renderGoalCard(item, load));
-      if (achievedItems.length) renderInBatches(achievedList, achievedItems, (item) => renderGoalCard(item, load));
-    } catch (error) {
-      activeList.replaceChildren(emptyState(formatError(error)));
-      achievedList.replaceChildren();
-    }
+    const local = reuseData;
+    const sections = [["active", activeList, "目前沒有進行中的目標"], ["completed", achievedList, "還沒有已達成的目標"]];
+    await Promise.all(sections.map(async ([status, list, empty]) => {
+      const key = `/api/v1/goals?status=${status}`;
+      try {
+        const entry = await loadList(key, { local });
+        list.replaceChildren();
+        if (!entry.items.length) list.append(emptyState(empty));
+        else renderList(list, key, entry, (item) => renderGoalCard(item, load));
+      } catch (error) {
+        list.replaceChildren(emptyState(formatError(error)));
+      }
+    }));
   }
   await load();
 }
@@ -658,13 +663,13 @@ async function renderPortfolio(outlet) {
     }
   });
   const begin = latestOnly();
-  async function load() { const isLatest = begin(); try { const items = await fetchList(`/api/v1/portfolio?search=${encodeURIComponent(getValue(frame, '[name="search"]'))}`); if (isLatest()) renderPortfolioGrid(grid, items); } catch (error) { if (isLatest()) grid.replaceChildren(emptyState(formatError(error))); } }
+  async function load() { const isLatest = begin(); const key = `/api/v1/portfolio?search=${encodeURIComponent(getValue(frame, '[name="search"]'))}`; try { const entry = await loadList(key, { local: reuseData }); if (isLatest()) renderPortfolioGrid(grid, key, entry); } catch (error) { if (isLatest()) grid.replaceChildren(emptyState(formatError(error))); } }
   onSearchInput(search.querySelector("input"), load); await load();
 }
 
-function renderPortfolioGrid(grid, items) {
-  grid.replaceChildren(); if (!items.length) { grid.append(emptyState("還沒有作品")); return; }
-  items.forEach((item) => { const cardNode = el("article", { className: "portfolio-card" }); const visual = el("div", { className: "portfolio-visual" }); if (item.media?.length) { const open = el("button", { className: "portfolio-open", type: "button", "aria-label": `查看「${item.project}」的 ${item.media.length} 張圖片` }); open.append(el("img", { src: item.media[0].card_url || item.media[0].url, alt: item.project, loading: "lazy", decoding: "async" })); open.addEventListener("click", () => openImageViewer(item.media, 0)); visual.append(open); visual.append(el("span", { className: "media-count", text: `${item.media.length} 張` })); } else visual.append(el("span", { className: "visual-placeholder", text: "尚無圖片" }), el("small", { className: "visual-hint", text: "按「編輯」可補上圖片" })); const body = el("div", { className: "portfolio-body" }); body.append(el("div", { className: "c-eyebrow", text: item.category }), el("h3", { text: item.project }), el("p", { text: item.content || "尚未填寫內容" }), el("small", { className: "muted", text: dateText(item.date) })); const actions = el("div", { className: "actions" }); actions.append(button("編輯", "ghost small", () => { state.portfolioEditing = item; rerenderLocal(); }), button("刪除", "danger small", async () => { if (!confirm("確定要刪除這件作品與其圖片嗎？")) return; try { await api(`/api/v1/portfolio/${item.id}`, { method: "DELETE" }); toast("作品已刪除"); renderShell(); } catch (error) { toast(formatError(error), "error"); } })); body.append(actions); cardNode.append(visual, body); grid.append(cardNode); });
+function renderPortfolioGrid(grid, key, entry) {
+  grid.replaceChildren(); if (!entry.items.length) { grid.append(emptyState("還沒有作品")); return; }
+  renderList(grid, key, entry, (item) => { const cardNode = el("article", { className: "portfolio-card" }); const visual = el("div", { className: "portfolio-visual" }); if (item.media?.length) { const open = el("button", { className: "portfolio-open", type: "button", "aria-label": `查看「${item.project}」的 ${item.media.length} 張圖片` }); open.append(el("img", { src: item.media[0].card_url || item.media[0].url, alt: item.project, loading: "lazy", decoding: "async" })); open.addEventListener("click", () => openImageViewer(item.media, 0)); visual.append(open); visual.append(el("span", { className: "media-count", text: `${item.media.length} 張` })); } else visual.append(el("span", { className: "visual-placeholder", text: "尚無圖片" }), el("small", { className: "visual-hint", text: "按「編輯」可補上圖片" })); const body = el("div", { className: "portfolio-body" }); body.append(el("div", { className: "c-eyebrow", text: item.category }), el("h3", { text: item.project }), el("p", { text: item.content || "尚未填寫內容" }), el("small", { className: "muted", text: dateText(item.date) })); const actions = el("div", { className: "actions" }); actions.append(button("編輯", "ghost small", () => { state.portfolioEditing = item; rerenderLocal(); }), button("刪除", "danger small", async () => { if (!confirm("確定要刪除這件作品與其圖片嗎？")) return; try { await api(`/api/v1/portfolio/${item.id}`, { method: "DELETE" }); toast("作品已刪除"); renderShell(); } catch (error) { toast(formatError(error), "error"); } })); body.append(actions); cardNode.append(visual, body); return cardNode; });
 }
 
 function openImageViewer(media, index) {

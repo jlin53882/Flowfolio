@@ -1,5 +1,19 @@
 import { expect, test } from "@playwright/test";
 
+// 帶 limit 的清單請求回傳一頁與合計，和後端相同。
+function paged(url, rows) {
+  const status = url.searchParams.get("status");
+  const all = status ? rows.filter((row) => row.status === status) : rows;
+  const offset = Number(url.searchParams.get("offset") || 0);
+  const sum = (field) => all.reduce((total, row) => total + Number(row[field] || 0), 0);
+  return {
+    items: all.slice(offset, offset + Number(url.searchParams.get("limit"))),
+    total: all.length,
+    income: String(sum("income")),
+    work_minutes: sum("hours") * 60,
+  };
+}
+
 async function mockApi(page, options = {}) {
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
@@ -34,6 +48,7 @@ async function mockApi(page, options = {}) {
     } else if (url.pathname.endsWith("/works")) {
       payload = options.works || [];
     }
+    if (url.searchParams.has("limit")) payload = paged(url, payload);
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
   });
   await page.route("**/health", async (route) => {
@@ -56,9 +71,8 @@ test("操作成功後頁面重繪，提示訊息仍會顯示", async ({ page }) 
 test("待辦完成與刪除失敗時顯示錯誤並保留項目", async ({ page }) => {
   await mockApi(page);
   const todo = { id: "err-todo", date: "2026-11-22", title: "失敗測試", time: null, location: "", completed: false };
-  await page.route("**/api/v1/todos", async (route) => {
-    if (route.request().method() !== "GET") return route.fallback();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([todo]) });
+  await page.route(/\/api\/v1\/todos\?/, async (route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(paged(new URL(route.request().url()), [todo])) });
   });
   await page.route("**/api/v1/todos/err-todo", async (route) => {
     await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { message: "伺服器暫時無法處理" } }) });
@@ -337,7 +351,7 @@ test("作品牆與相簿使用縮圖，原圖只在下載時取用", async ({ pa
 
 const manyWorks = Array.from({ length: 100 }, (_, index) => ({ id: `w${index}`, date: "2026-11-01", month: "2026-11", day: 1, name: `工作 ${index}`, type: "接案", income: "1", hours: "1", notes: "" }));
 
-test("長清單分批顯示，可載入全部；編輯不重新下載清單", async ({ page }) => {
+test("長清單分頁載入，可載入全部；編輯不重新下載清單", async ({ page }) => {
   await mockApi(page, { works: manyWorks });
   let listRequests = 0;
   page.on("request", (request) => { if (request.method() === "GET" && request.url().includes("/api/v1/works")) listRequests += 1; });
@@ -353,7 +367,8 @@ test("長清單分批顯示，可載入全部；編輯不重新下載清單", as
   await expect(page.getByRole("button", { name: "取消編輯" })).toBeVisible();
   await page.getByRole("button", { name: "取消編輯" }).click();
   await expect(page.getByRole("button", { name: "取消編輯" })).toHaveCount(0);
-  expect(listRequests).toBe(1);
+  // 40 + 40 + 20 三頁；編輯與取消沒有再發出請求。
+  expect(listRequests).toBe(3);
 });
 
 test("搜尋立即查詢、組字中不查，較慢的舊結果不會蓋掉新結果", async ({ page }) => {
@@ -363,7 +378,7 @@ test("搜尋立即查詢、組字中不查，較慢的舊結果不會蓋掉新�
     const term = new URL(route.request().url()).searchParams.get("search") || "";
     searches.push(term);
     if (term === "舊") await new Promise((resolve) => setTimeout(resolve, 600));
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(term ? [{ ...manyWorks[0], name: `結果-${term}` }] : []) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(paged(new URL(route.request().url()), term ? [{ ...manyWorks[0], name: `結果-${term}` }] : [])) });
   });
   await page.goto("/#/works");
   const input = page.locator('[name="search"]');
