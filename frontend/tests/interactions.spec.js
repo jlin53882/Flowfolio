@@ -447,10 +447,14 @@ test("圖片在背景上傳，期間可切換頁面", async ({ page }) => {
   await page.locator('[name="files"]').setInputFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from("x") });
   await page.getByRole("button", { name: "新增作品", exact: true }).click();
   await expect(page.locator(".upload-badge")).toBeVisible();
+  const progress = page.getByRole("progressbar", { name: "背景上傳（1 張） 上傳進度" });
+  await expect(progress).toBeVisible();
   await page.evaluate(() => { location.hash = "#/todos"; });
   await expect(page.getByRole("button", { name: "新增待辦" })).toBeVisible();
+  await expect(progress).toBeVisible();
   release();
   await expect(page.locator(".toast", { hasText: "圖片上傳完成" })).toBeVisible();
+  await expect(page.locator(".upload-progress")).toHaveCount(0);
 });
 
 test("切回看過的頁面先顯示上次資料，伺服器回應後更新", async ({ page }) => {

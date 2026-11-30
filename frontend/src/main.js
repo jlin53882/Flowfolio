@@ -1,4 +1,4 @@
-import { api, ApiError } from "./api/client.js";
+import { api, ApiError, upload } from "./api/client.js";
 import { addItem, moveGoal, removeItem, updateItem } from "./api/changes.js";
 import { load, loadMore, mutate, prefetch, refreshSummaries } from "./api/store.js";
 import { dateText, duration, hours, money, monthOf, today } from "./utils/format.js";
@@ -833,6 +833,29 @@ async function renderPortfolio(outlet) {
   await reload();
 }
 
+// 上傳進度列放在畫面右上方、#app 之外，切換頁面後仍看得到。
+function uploadProgress(title) {
+  const area = document.querySelector("#upload-area") || document.body.appendChild(el("div", { id: "upload-area" }));
+  const bar = el("progress", { max: "100", value: "0", "aria-label": `${title} 上傳進度` });
+  const status = el("span", { className: "upload-status", text: "0%" });
+  const node = el("div", { className: "upload-progress" }, [el("div", { className: "upload-title" }, [el("strong", { text: title }), status]), bar]);
+  area.append(node);
+  return {
+    update(fraction) {
+      if (fraction >= 1) {
+        // 檔案已送出，剩下伺服器驗證與寫入，時間無法估計。
+        bar.removeAttribute("value");
+        status.textContent = "伺服器處理中…";
+        return;
+      }
+      const percent = Math.floor(fraction * 100);
+      bar.value = percent;
+      status.textContent = `${percent}%`;
+    },
+    close() { node.remove(); },
+  };
+}
+
 // 圖片在背景上傳，不擋其他操作。
 async function uploadPhotos(work, files) {
   uploading.add(work.id);
@@ -840,8 +863,9 @@ async function uploadPhotos(work, files) {
   reloadPage({ local: true });
   const data = new FormData();
   files.forEach((file) => data.append("files", file));
+  const progress = uploadProgress(`${work.project}（${files.length} 張）`);
   try {
-    const updated = await api(`/api/v1/portfolio/${work.id}/media`, { method: "POST", body: data });
+    const updated = await upload(`/api/v1/portfolio/${work.id}/media`, data, progress.update);
     uploading.delete(work.id);
     await mutate(updateItem("portfolio", work.id, updated), async () => updated, () => {});
     toast("圖片上傳完成");
@@ -856,6 +880,7 @@ async function uploadPhotos(work, files) {
     state.portfolioError = message;
     if (form) renderShell(); else toast(message, "error");
   } finally {
+    progress.close();
     unsaved -= 1;
     reloadPage();
   }

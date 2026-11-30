@@ -30,6 +30,30 @@ export async function api(path, options = {}) {
   return payload;
 }
 
+/**
+ * 上傳表單資料並回報傳送比例（0～1）。fetch 沒有上傳進度事件，所以用 XMLHttpRequest。
+ * 比例到 1 代表檔案已送出，伺服器可能還在處理。
+ */
+export function upload(path, body, onProgress) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", path);
+    request.upload.addEventListener("progress", (event) => { if (event.lengthComputable) onProgress(event.loaded / event.total); });
+    request.upload.addEventListener("load", () => onProgress(1));
+    request.addEventListener("load", () => {
+      let payload = null;
+      try { payload = JSON.parse(request.responseText); } catch { /* 非 JSON 回應，依狀態碼處理 */ }
+      if (request.status >= 200 && request.status < 300 && payload !== null) { resolve(payload); return; }
+      const error = payload?.error;
+      reject(new ApiError(error?.message || "伺服器要求失敗", request.status, error?.code));
+    });
+    const failed = () => reject(new Error("upload interrupted"));
+    request.addEventListener("error", failed);
+    request.addEventListener("abort", failed);
+    request.send(body);
+  });
+}
+
 export function downloadUrl(path) {
   return path;
 }

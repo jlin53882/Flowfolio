@@ -253,6 +253,12 @@ td.numeric, th.numeric { text-align: right; }
 #toast-area { position: fixed; right: 22px; bottom: 22px; display: grid; gap: 8px; z-index: 20; }
 .toast { max-width: min(360px, calc(100vw - 44px)); padding: 12px 15px; border-radius: 11px; color: white; background: rgba(60, 128, 184, .82); box-shadow: 0 12px 25px rgba(3,10,24,.4); font-size: 13px; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
 .toast.error { background: rgba(185, 90, 106, .82); }
+#upload-area { position: fixed; right: 22px; top: 86px; display: grid; gap: 8px; width: min(320px, calc(100vw - 44px)); z-index: 19; }
+.upload-progress { display: grid; gap: 8px; padding: 12px 15px; border-radius: 11px; color: #fff; background: rgb(24 56 84 / 92%); box-shadow: 0 12px 25px rgb(3 10 24 / 40%); font-size: 13px; }
+.upload-title { display: flex; justify-content: space-between; gap: 12px; }
+.upload-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload-status { flex: 0 0 auto; }
+.upload-progress progress { width: 100%; height: 8px; accent-color: #5cc2ea; }
 
 @media (max-width: 1120px) {
   .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
