@@ -21,9 +21,11 @@ def test_quote_rounding_and_deposit_are_authoritative():
 
 
 def test_dashboard_does_not_mix_work_minutes_and_practice_seconds():
+    # 彙總範圍以今天為準，測試資料也要落在當月。
+    this_month = __import__("datetime").date.today().replace(day=1)
     rows = aggregate_months(
-        [(__import__("datetime").date(2026, 11, 2), 5000, 90)],
-        [(__import__("datetime").date(2026, 11, 2), 1800)],
+        [(this_month, 5000, 90)],
+        [(this_month, 1800)],
         months=1,
     )
     assert rows[0]["income"] == 5000
