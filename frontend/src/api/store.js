@@ -2,28 +2,75 @@ import { api } from "./client.js";
 
 export const PAGE_SIZE = 40;
 
-// 清單快取：key 是不含 limit/offset 的路徑，值是 { items, total, ... }，items 累積已載入的頁。
+// 讀取快取：清單的 key 是不含 limit/offset 的路徑，值是 { items, total, ... }，items 累積已載入的頁；
+// 其他路徑（總覽、分析、健康檢查）直接存回應內容。
 const cache = new Map();
+const inflight = new Set();
+const LIST_PATH = /^\/api\/v1\/(works|todos|goals|portfolio)(\?|$)/;
 
 function pagePath(key, offset, limit) {
   return `${key}${key.includes("?") ? "&" : "?"}limit=${limit}&offset=${offset}`;
 }
 
-/** 讀第一頁；local 為 true 時直接沿用已讀到的資料（進入／取消編輯用）。 */
-export async function loadList(key, { local = false } = {}) {
-  if (local && cache.has(key)) return cache.get(key);
-  const page = await api(pagePath(key, 0, PAGE_SIZE));
-  cache.set(key, page);
-  return page;
+const loadedCount = (key) => cache.get(key)?.items?.length ?? 0;
+
+/** 向伺服器讀最新內容並寫入快取；清單會一次讀回目前已載入的筆數。 */
+async function refresh(key) {
+  const isList = LIST_PATH.test(key);
+  inflight.add(key);
+  try {
+    for (;;) {
+      const limit = Math.max(PAGE_SIZE, loadedCount(key));
+      const data = await api(isList ? pagePath(key, 0, limit) : key);
+      // 讀取期間又載入了更多頁時，重讀一次，避免快取比畫面短。
+      if (isList && loadedCount(key) > limit) continue;
+      cache.set(key, data);
+      return data;
+    }
+  } finally {
+    inflight.delete(key);
+  }
 }
 
-/** 接著讀下一頁，併入快取並回傳新增的項目。 */
+/**
+ * 先用快取立刻呼叫 show，再向伺服器取最新內容，有變動才重畫。
+ * local 為 true 時有快取就不發請求；isLive 回傳 false 代表畫面已經換掉。
+ * 沒有快取又讀取失敗時丟出錯誤；有快取時改呼叫 onStale。
+ */
+export async function load(key, show, { local = false, isLive = () => true, onStale } = {}) {
+  const cached = cache.get(key);
+  let shown;
+  if (cached !== undefined) {
+    shown = JSON.stringify(cached);
+    show(cached);
+    if (local) return;
+  }
+  let latest;
+  try {
+    latest = await refresh(key);
+  } catch (error) {
+    if (cached === undefined) throw error;
+    if (isLive()) onStale?.(error);
+    return;
+  }
+  if (isLive() && JSON.stringify(latest) !== shown) show(latest);
+}
+
+/** 閒置時先把其他頁面的資料讀好，第一次切過去就能直接顯示。 */
+export async function prefetch(keys) {
+  for (const key of keys) {
+    if (cache.has(key) || inflight.has(key)) continue;
+    try { await refresh(key); } catch { /* 進入該頁時會再讀一次並顯示錯誤 */ }
+  }
+}
+
+/** 接著讀下一頁，併入快取；回傳新增的項目與尚未載入的筆數。 */
 export async function loadMore(key) {
+  const page = await api(pagePath(key, loadedCount(key), PAGE_SIZE));
   const entry = cache.get(key);
-  const page = await api(pagePath(key, entry.items.length, PAGE_SIZE));
   const known = new Set(entry.items.map((item) => item.id));
   const added = page.items.filter((item) => !known.has(item.id));
   entry.items.push(...added);
   entry.total = page.total;
-  return added;
+  return { added, remaining: entry.total - entry.items.length };
 }

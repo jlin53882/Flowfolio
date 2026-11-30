@@ -409,3 +409,40 @@ test("儲存中連點只送出一次", async ({ page }) => {
   await expect(page.locator(".toast", { hasText: "待辦已儲存" })).toBeVisible();
   expect(posts).toBe(1);
 });
+
+test("切回看過的頁面先顯示上次資料，伺服器回應後更新", async ({ page }) => {
+  await mockApi(page);
+  let version = "舊資料";
+  let release = () => {};
+  let hold = false;
+  await page.route(/\/api\/v1\/todos\?/, async (route) => {
+    if (hold) await new Promise((resolve) => { release = resolve; });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(paged(new URL(route.request().url()), [{ id: "swr", date: "2026-11-22", title: version, completed: false }])) });
+  });
+  await page.goto("/#/todos");
+  await expect(page.getByText("舊資料")).toBeVisible();
+  await page.goto("/#/analytics");
+  version = "新資料";
+  hold = true;
+  await page.evaluate(() => { location.hash = "#/todos"; });
+  await expect(page.getByText("舊資料")).toBeVisible();
+  hold = false;
+  release();
+  await expect(page.getByText("新資料")).toBeVisible();
+});
+
+test("更新失敗時保留上次資料並提示", async ({ page }) => {
+  await mockApi(page);
+  let fail = false;
+  await page.route(/\/api\/v1\/todos\?/, async (route) => {
+    if (fail) return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(paged(new URL(route.request().url()), [{ id: "keep", date: "2026-11-22", title: "保留我", completed: false }])) });
+  });
+  await page.goto("/#/todos");
+  await expect(page.getByText("保留我")).toBeVisible();
+  await page.goto("/#/analytics");
+  fail = true;
+  await page.evaluate(() => { location.hash = "#/todos"; });
+  await expect(page.locator(".toast", { hasText: "上次讀到的資料" })).toBeVisible();
+  await expect(page.getByText("保留我")).toBeVisible();
+});
