@@ -277,3 +277,22 @@ def test_portfolio_media_keeps_upload_order(client):
         ("b.png", 2),
         ("d.png", 3),
     ]
+
+
+def test_goal_list_returns_latest_five_progress_logs_per_goal(client):
+    ids = [
+        client.post("/api/v1/goals", json={"title": name, "target_value": "100"}).json()["id"]
+        for name in ("甲", "乙")
+    ]
+    for value in range(1, 8):
+        for goal_id in ids:
+            client.post(
+                f"/api/v1/goals/{goal_id}/progress",
+                json={"current_value": str(value), "record_date": "2026-11-02"},
+            )
+    listed = client.get("/api/v1/goals").json()
+    assert len(listed) == 2
+    for goal in listed:
+        values = [log["current_value"] for log in goal["progress_logs"]]
+        assert values == ["7", "6", "5", "4", "3"]
+        assert goal == client.get(f"/api/v1/goals/{goal['id']}").json()

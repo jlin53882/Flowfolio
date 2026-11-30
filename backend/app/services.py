@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import UTC, date, datetime, time
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from .core.errors import DomainError
@@ -415,6 +416,39 @@ def _refresh_goal_status(goal: Goal) -> None:
         goal.completed_at = None
 
 
+RECENT_PROGRESS_LOGS = 5
+
+
+def _recent_progress_logs(db: Session, goal_ids: Select) -> dict[str, list[GoalProgressLog]]:
+    """一次取回每個目標最新幾筆進度；排序與 Goal.progress_logs 相同。"""
+    ranked = (
+        select(
+            GoalProgressLog.id,
+            func.row_number()
+            .over(
+                partition_by=GoalProgressLog.goal_id,
+                order_by=(
+                    GoalProgressLog.created_at.desc(),
+                    GoalProgressLog.record_date.desc(),
+                ),
+            )
+            .label("rank"),
+        )
+        .where(GoalProgressLog.goal_id.in_(goal_ids))
+        .subquery()
+    )
+    query = (
+        select(GoalProgressLog)
+        .join(ranked, ranked.c.id == GoalProgressLog.id)
+        .where(ranked.c.rank <= RECENT_PROGRESS_LOGS)
+        .order_by(ranked.c.rank)
+    )
+    result: defaultdict[str, list[GoalProgressLog]] = defaultdict(list)
+    for log in db.scalars(query):
+        result[log.goal_id].append(log)
+    return result
+
+
 def goal_progress_to_dict(item: GoalProgressLog) -> dict[str, Any]:
     return {
         "id": item.id,
@@ -425,7 +459,9 @@ def goal_progress_to_dict(item: GoalProgressLog) -> dict[str, Any]:
     }
 
 
-def goal_to_dict(item: Goal) -> dict[str, Any]:
+def goal_to_dict(item: Goal, logs: list[GoalProgressLog] | None = None) -> dict[str, Any]:
+    if logs is None:
+        logs = item.progress_logs[:RECENT_PROGRESS_LOGS]
     return {
         "id": item.id,
         "title": item.title,
@@ -438,19 +474,20 @@ def goal_to_dict(item: Goal) -> dict[str, Any]:
         "status": item.status,
         "progress_percent": _goal_progress_percent(item.current_value, item.target_value),
         "completed_at": item.completed_at.isoformat() if item.completed_at else None,
-        "progress_logs": [goal_progress_to_dict(log) for log in item.progress_logs[:5]],
+        "progress_logs": [goal_progress_to_dict(log) for log in logs],
         "created_at": item.created_at.isoformat(),
         "updated_at": item.updated_at.isoformat(),
     }
 
 
 def list_goals(db: Session, status: str | None = None) -> list[dict[str, Any]]:
-    query = select(Goal).options(selectinload(Goal.progress_logs)).order_by(
-        Goal.status.asc(), Goal.created_at.desc()
-    )
+    query = select(Goal).order_by(Goal.status.asc(), Goal.created_at.desc())
+    goal_ids = select(Goal.id)
     if status:
         query = query.where(Goal.status == status)
-    return [goal_to_dict(item) for item in db.scalars(query).all()]
+        goal_ids = goal_ids.where(Goal.status == status)
+    logs = _recent_progress_logs(db, goal_ids)
+    return [goal_to_dict(item, logs.get(item.id, [])) for item in db.scalars(query).all()]
 
 
 def get_goal(db: Session, item_id: str) -> Goal:
