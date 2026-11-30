@@ -145,6 +145,8 @@ textarea.c-input { resize: vertical; min-height: 86px; }
 .c-button { min-height: 44px; border: 0; border-radius: 10px; padding: 9px 14px; display: inline-flex; justify-content: center; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; font-weight: 700; transition: transform var(--motion-fast) ease, box-shadow var(--motion-fast) ease, background var(--motion-fast) ease; }
 .c-button:hover { transform: translateY(-1px); }
 .c-button:disabled { cursor: not-allowed; opacity: .55; transform: none; }
+.c-button[aria-busy="true"] { cursor: progress; }
+.load-more { justify-self: center; align-self: center; margin: 8px auto; }
 .c-button.primary { color: white; background: rgba(74, 134, 192, .78); box-shadow: 0 7px 15px rgba(21,72,121,.35); }
 .c-button.secondary { color: #e2f0ff; background: rgba(53, 90, 127, .72); }
 .c-button.ghost { color: #315d79; background: transparent; border: 1px solid rgba(63, 117, 151, .56); }

@@ -334,3 +334,63 @@ test("作品牆與相簿使用縮圖，原圖只在下載時取用", async ({ pa
   await expect(page.locator(".viewer-thumb img").first()).toHaveAttribute("src", svg("444444"));
   await expect(page.getByRole("link", { name: "下載原圖" })).toHaveAttribute("href", svg("111111"));
 });
+
+const manyWorks = Array.from({ length: 100 }, (_, index) => ({ id: `w${index}`, date: "2026-11-01", month: "2026-11", day: 1, name: `工作 ${index}`, type: "接案", income: "1", hours: "1", notes: "" }));
+
+test("長清單分批顯示，可載入全部；編輯不重新下載清單", async ({ page }) => {
+  await mockApi(page, { works: manyWorks });
+  let listRequests = 0;
+  page.on("request", (request) => { if (request.method() === "GET" && request.url().includes("/api/v1/works")) listRequests += 1; });
+  await page.goto("/#/works");
+  await expect(page.locator(".work-summary")).toContainText("共 100 筆");
+  const rows = page.locator(".work-table tbody tr");
+  await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(40);
+  await expect.poll(async () => {
+    if (await page.locator(".load-more").count()) await page.locator(".load-more").scrollIntoViewIfNeeded().catch(() => {});
+    return rows.count();
+  }).toBe(100);
+  await rows.first().getByRole("button", { name: "編輯" }).click();
+  await expect(page.getByRole("button", { name: "取消編輯" })).toBeVisible();
+  await page.getByRole("button", { name: "取消編輯" }).click();
+  await expect(page.getByRole("button", { name: "取消編輯" })).toHaveCount(0);
+  expect(listRequests).toBe(1);
+});
+
+test("搜尋立即查詢、組字中不查，較慢的舊結果不會蓋掉新結果", async ({ page }) => {
+  await mockApi(page);
+  const searches = [];
+  await page.route("**/api/v1/works?**", async (route) => {
+    const term = new URL(route.request().url()).searchParams.get("search") || "";
+    searches.push(term);
+    if (term === "舊") await new Promise((resolve) => setTimeout(resolve, 600));
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(term ? [{ ...manyWorks[0], name: `結果-${term}` }] : []) });
+  });
+  await page.goto("/#/works");
+  const input = page.locator('[name="search"]');
+  await input.evaluate((node) => { node.value = "ㄒ"; node.dispatchEvent(new InputEvent("input", { isComposing: true })); });
+  await input.fill("舊");
+  await input.fill("新");
+  await expect(page.locator(".work-table")).toContainText("結果-新");
+  await page.waitForTimeout(800);
+  await expect(page.locator(".work-table")).toContainText("結果-新");
+  expect(searches).toEqual(["", "舊", "新"]);
+});
+
+test("儲存中連點只送出一次", async ({ page }) => {
+  await mockApi(page);
+  let posts = 0;
+  await page.route("**/api/v1/todos", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    posts += 1;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await route.fulfill({ status: 201, contentType: "application/json", body: "{}" });
+  });
+  await page.goto("/#/todos");
+  await page.locator('[name="title"]').fill("只送一次");
+  const submit = page.getByRole("button", { name: "新增待辦", exact: true });
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await page.locator("#todo-form").evaluate((form) => form.requestSubmit());
+  await expect(page.locator(".toast", { hasText: "待辦已儲存" })).toBeVisible();
+  expect(posts).toBe(1);
+});
