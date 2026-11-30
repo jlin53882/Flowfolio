@@ -35,7 +35,7 @@
 | GET/POST | `/api/v1/portfolio` | 作品列表與新增 |
 | PATCH/DELETE | `/api/v1/portfolio/{id}` | 作品資訊更新與含媒體刪除 |
 | POST | `/api/v1/portfolio/{id}/media` | JPG、PNG、WebP 多檔上傳 |
-| GET | `/api/v1/media/{id}` | 以 media ID 讀取圖片 |
+| GET | `/api/v1/media/{id}` | 以 media ID 讀取圖片；`?variant=thumb`、`card`、`view` 回傳 WebP 縮圖，省略時回傳原圖 |
 | GET | `/api/v1/analytics/summary` | 月度統計 |
 | GET | `/api/v1/maintenance/export` | JSON 資料匯出 |
 | POST | `/api/v1/maintenance/backup` | SQLite Online Backup + 媒體壓縮備份 |

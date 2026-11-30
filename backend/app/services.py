@@ -171,6 +171,10 @@ def media_to_dict(item: PortfolioMedia) -> dict[str, Any]:
         "position": item.position,
         "missing": item.missing,
         "url": f"/api/v1/media/{item.id}",
+        **{
+            f"{name}_url": f"/api/v1/media/{item.id}?variant={name}"
+            for name in ("thumb", "card", "view")
+        },
     }
 
 

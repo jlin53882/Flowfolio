@@ -5,8 +5,9 @@ import json
 import uuid
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, UploadFile
 from fastapi.responses import FileResponse, Response
 from PIL import Image
 from sqlalchemy.orm import Session
@@ -17,6 +18,7 @@ from ..db.models import PortfolioMedia
 from ..db.session import get_db
 from ..infrastructure.backup import create_backup
 from ..infrastructure.exports import quote_csv_bytes, quote_pdf_bytes, safe_filename
+from ..infrastructure.images import ensure_variants, remove_variants, variant_path
 from ..schemas import (
     GoalCreate,
     GoalPatch,
@@ -264,12 +266,16 @@ def edit_portfolio(item_id: str, payload: PortfolioPatch, db: Session = Depends(
 
 @router.post("/portfolio/{item_id}/media", status_code=201)
 async def add_portfolio_media(
-    item_id: str, files: list[UploadFile] = File(...), db: Session = Depends(get_db)
+    item_id: str,
+    background: BackgroundTasks,
+    files: list[UploadFile] = File(...),
+    db: Session = Depends(get_db),
 ):
     item = get_portfolio(db, item_id)
     settings = get_settings()
     settings.media_dir.mkdir(parents=True, exist_ok=True)
     created: list[Path] = []
+    pending: list[tuple[str, Path]] = []
     allowed = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
     try:
         for file in files:
@@ -292,6 +298,7 @@ async def add_portfolio_media(
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
             created.append(destination)
+            pending.append((media_id, destination))
             db.add(
                 PortfolioMedia(
                     id=media_id,
@@ -310,13 +317,18 @@ async def add_portfolio_media(
         for path in created:
             path.unlink(missing_ok=True)
         raise
+    for media_id, destination in pending:
+        background.add_task(ensure_variants, settings, media_id, destination)
     return portfolio_to_dict(get_portfolio(db, item.id))
 
 
 @router.delete("/portfolio/{item_id}", status_code=204)
 def remove_portfolio(item_id: str, db: Session = Depends(get_db)):
     settings = get_settings()
+    media_ids = [media.id for media in get_portfolio(db, item_id).media]
     storage_keys = delete_portfolio(db, item_id)
+    for media_id in media_ids:
+        remove_variants(settings, media_id)
     for key in storage_keys:
         path = settings.media_dir / key
         try:
@@ -328,7 +340,11 @@ def remove_portfolio(item_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/media/{media_id}")
-def read_media(media_id: str, db: Session = Depends(get_db)):
+def read_media(
+    media_id: str,
+    variant: Literal["thumb", "card", "view"] | None = None,
+    db: Session = Depends(get_db),
+):
     media = get_media(db, media_id)
     settings = get_settings()
     path = (settings.media_dir / media.storage_key).resolve()
@@ -338,7 +354,15 @@ def read_media(media_id: str, db: Session = Depends(get_db)):
         raise DomainError("圖片路徑不合法", 400, "invalid_media_path") from exc
     if not path.is_file():
         raise DomainError("圖片檔案不存在", 404, "media_missing")
-    return FileResponse(path, media_type=media.mime_type, filename=media.original_name)
+    # 同一個 media ID 的內容不會改變，瀏覽器可直接沿用快取。
+    headers = {"Cache-Control": "private, max-age=31536000, immutable"}
+    if variant and ensure_variants(settings, media.id, path):
+        return FileResponse(
+            variant_path(settings, media.id, variant), media_type="image/webp", headers=headers
+        )
+    return FileResponse(
+        path, media_type=media.mime_type, filename=media.original_name, headers=headers
+    )
 
 
 @router.get("/analytics/summary")

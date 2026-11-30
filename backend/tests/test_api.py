@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 
+from app.core.config import get_settings
 from PIL import Image
 
 
@@ -161,6 +162,43 @@ def test_portfolio_upload_is_id_based_and_validated(client):
     media = client.get(media_url)
     assert media.status_code == 200
     assert media.headers["content-type"] == "image/png"
+    assert "immutable" in media.headers["cache-control"]
+
+    item = uploaded.json()["media"][0]
+    for name in ("thumb", "card", "view"):
+        variant = client.get(item[f"{name}_url"])
+        assert variant.status_code == 200
+        assert variant.headers["content-type"] == "image/webp"
+    thumbnails = get_settings().thumbnail_dir
+    assert len(list(thumbnails.glob(f"{item['id']}_*.webp"))) == 3
+    assert client.delete(f"/api/v1/portfolio/{item_id}").status_code == 204
+    assert not list(thumbnails.glob(f"{item['id']}_*.webp"))
+
+
+def test_media_variants_are_downscaled_and_fall_back_to_original(client):
+    item_id = client.post(
+        "/api/v1/portfolio", json={"date": "2026-11-02", "project": "大圖"}
+    ).json()["id"]
+    stream = io.BytesIO()
+    Image.new("RGB", (4000, 3000), "#0f766e").save(stream, format="JPEG")
+    media = client.post(
+        f"/api/v1/portfolio/{item_id}/media",
+        files={"files": ("big.jpg", stream.getvalue(), "image/jpeg")},
+    ).json()["media"][0]
+    sizes = {"thumb": (160, 120), "card": (800, 600), "view": (1600, 1200)}
+    for name, size in sizes.items():
+        with Image.open(io.BytesIO(client.get(media[f"{name}_url"]).content)) as image:
+            assert image.size == size
+    assert client.get(media["url"]).content == stream.getvalue()
+
+    settings = get_settings()
+    for path in settings.thumbnail_dir.iterdir():
+        path.unlink()
+    next(settings.media_dir.rglob("*.jpg")).write_bytes(b"broken")
+    fallback = client.get(media["thumb_url"])
+    assert fallback.status_code == 200
+    assert fallback.content == b"broken"
+
 
 
 def test_dashboard_shows_whole_month_work_on_any_day_of_that_month(client):

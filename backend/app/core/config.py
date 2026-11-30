@@ -41,6 +41,10 @@ class Settings(BaseSettings):
         return self.resolved_data_dir / "media"
 
     @property
+    def thumbnail_dir(self) -> Path:
+        return self.resolved_data_dir / "thumbnails"
+
+    @property
     def backup_dir(self) -> Path:
         return self.resolved_data_dir / "backups"
 

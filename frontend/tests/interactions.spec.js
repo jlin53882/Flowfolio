@@ -323,3 +323,14 @@ test("總覽切換月份會把查看日期移到該月，切換日期會同步�
   await expect(month).toHaveValue("2025-05");
   await expect.poll(() => requests.at(-1)?.searchParams.get("month")).toBe("2025-05");
 });
+
+test("作品牆與相簿使用縮圖，原圖只在下載時取用", async ({ page }) => {
+  const sized = (name) => ({ id: name, original_name: `${name}.svg`, url: svg("111111"), card_url: svg("222222"), view_url: svg("333333"), thumb_url: svg("444444") });
+  await mockApi(page, { portfolio: [{ ...multiPhotoWork, media: [sized("甲"), sized("乙")] }] });
+  await page.goto("/#/portfolio");
+  await expect(page.locator(".portfolio-visual img")).toHaveAttribute("src", svg("222222"));
+  await page.locator(".portfolio-open").click();
+  await expect(page.locator(".viewer-stage img")).toHaveAttribute("src", svg("333333"));
+  await expect(page.locator(".viewer-thumb img").first()).toHaveAttribute("src", svg("444444"));
+  await expect(page.getByRole("link", { name: "下載原圖" })).toHaveAttribute("href", svg("111111"));
+});

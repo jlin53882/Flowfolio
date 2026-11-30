@@ -2,15 +2,21 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+from threading import Event, Thread
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from .api.routes import router as api_router
 from .core.config import get_settings
 from .core.errors import DomainError, domain_error_handler
 from .db.migrate import upgrade_database
+from .db.models import PortfolioMedia
+from .db.session import get_engine
+from .infrastructure.images import backfill_variants
 
 
 @asynccontextmanager
@@ -19,7 +25,18 @@ async def lifespan(_: FastAPI):
     settings.resolved_data_dir.mkdir(parents=True, exist_ok=True)
     settings.media_dir.mkdir(parents=True, exist_ok=True)
     upgrade_database()
-    yield
+    with Session(get_engine()) as db:
+        media = db.execute(select(PortfolioMedia.id, PortfolioMedia.storage_key)).all()
+    # 在背景替既有圖片補產縮圖，不延後服務啟動。
+    stop = Event()
+    worker = Thread(target=backfill_variants, args=(settings, media, stop), daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join(timeout=10)
+
 
 
 def create_app() -> FastAPI:

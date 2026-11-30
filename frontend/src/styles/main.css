@@ -236,6 +236,7 @@ td.numeric, th.numeric { text-align: right; }
 .image-dialog::backdrop { background: rgba(2, 8, 20, .8); }
 .viewer-stage { display: flex; align-items: center; justify-content: center; gap: 10px; }
 .viewer-stage img { display: block; max-width: min(78vw, 820px); max-height: 66vh; min-width: 0; object-fit: contain; }
+.viewer-stage img[data-loading] { width: min(78vw, 820px); filter: blur(2px); }
 .viewer-nav { flex: 0 0 auto; min-width: 44px; padding: 0; font-size: 26px; line-height: 1; }
 .viewer-nav[hidden] { display: none; }
 .dialog-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
