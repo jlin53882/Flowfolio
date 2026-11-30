@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, time
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from sqlalchemy import Select, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from .core.errors import DomainError
@@ -202,7 +202,8 @@ def list_works(
     date_from: date | None = None,
     date_to: date | None = None,
 ) -> list[dict[str, Any]]:
-    query: Select[tuple[WorkRecord]] = select(WorkRecord).order_by(
+    # 清單只讀欄位值，不建立 ORM 物件，大量資料時快得多。
+    query = select(*WorkRecord.__table__.c).order_by(
         WorkRecord.date.desc(), WorkRecord.created_at.desc()
     )
     if search:
@@ -218,7 +219,7 @@ def list_works(
         query = query.where(WorkRecord.date >= date_from)
     if date_to:
         query = query.where(WorkRecord.date <= date_to)
-    return [work_to_dict(item) for item in db.scalars(query).all()]
+    return [work_to_dict(item) for item in db.execute(query).all()]
 
 
 def get_work(db: Session, item_id: str) -> WorkRecord:
@@ -294,10 +295,12 @@ def delete_work(db: Session, item_id: str) -> None:
 
 
 def list_todos(db: Session, on_date: date | None = None) -> list[dict[str, Any]]:
-    query = select(Todo).order_by(Todo.date.desc(), Todo.time.asc(), Todo.created_at.desc())
+    query = select(*Todo.__table__.c).order_by(
+        Todo.date.desc(), Todo.time.asc(), Todo.created_at.desc()
+    )
     if on_date:
         query = query.where(Todo.date == on_date)
-    return [todo_to_dict(item) for item in db.scalars(query).all()]
+    return [todo_to_dict(item) for item in db.execute(query).all()]
 
 
 def get_todo(db: Session, item_id: str) -> Todo:

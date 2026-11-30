@@ -2,7 +2,7 @@
 
 ## 備份內容
 
-`backend/app/infrastructure/backup.py` 使用 SQLite `Connection.backup()` 建立一致性資料庫快照，再將 `data/media` 與 manifest 放入 ZIP。manifest 包含時間、檔案數、檔案大小與 SHA-256。流程採暫存資料夾 → 產生 manifest → 建立暫存 ZIP → 原子更名，失敗不覆蓋上一份備份。`data/thumbnails` 是可重建的縮圖快取，不納入備份，還原後由服務啟動時自動補產。
+`backend/app/infrastructure/backup.py` 使用 SQLite `Connection.backup()` 建立一致性資料庫快照，再將 `data/media` 與 manifest 放入 ZIP。manifest 包含時間、檔案數、檔案大小與 SHA-256。流程採暫存資料夾 → 產生 manifest → 建立暫存 ZIP → 原子更名，失敗不覆蓋上一份備份。圖片檔在 ZIP 內不再壓縮；`data/thumbnails` 是可重建的縮圖快取，不納入備份，還原後由服務啟動時自動補產。
 
 ## 備份流程圖
 

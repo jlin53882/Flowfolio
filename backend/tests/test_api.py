@@ -200,6 +200,13 @@ def test_media_variants_are_downscaled_and_fall_back_to_original(client):
     assert fallback.content == b"broken"
 
 
+def test_large_json_is_compressed(client):
+    for index in range(20):
+        client.post("/api/v1/todos", json={"date": "2026-11-02", "title": f"壓縮 {index}"})
+    response = client.get("/api/v1/todos", headers={"Accept-Encoding": "gzip"})
+    assert response.headers["content-encoding"] == "gzip"
+    assert len(response.json()) == 20
+
 
 def test_dashboard_shows_whole_month_work_on_any_day_of_that_month(client):
     client.post(

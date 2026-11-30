@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from PIL import Image
 from sqlalchemy.orm import Session
 
@@ -92,7 +92,8 @@ def read_works(
     date_to: date | None = None,
     db: Session = Depends(get_db),
 ):
-    return list_works(db, search, date_from, date_to)
+    # 內容已是 JSON 原生型別，直接回應可省下大量清單的逐欄轉換時間。
+    return JSONResponse(list_works(db, search, date_from, date_to))
 
 
 @router.post("/works", status_code=201)
@@ -118,7 +119,7 @@ def remove_work(item_id: str, db: Session = Depends(get_db)):
 
 @router.get("/todos")
 def read_todos(on_date: date | None = None, db: Session = Depends(get_db)):
-    return list_todos(db, on_date)
+    return JSONResponse(list_todos(db, on_date))
 
 
 @router.post("/todos", status_code=201)
@@ -160,7 +161,7 @@ def remove_practice(item_id: str, db: Session = Depends(get_db)):
 
 @router.get("/goals")
 def read_goals(status: str | None = None, db: Session = Depends(get_db)):
-    return list_goals(db, status)
+    return JSONResponse(list_goals(db, status))
 
 
 @router.post("/goals", status_code=201)

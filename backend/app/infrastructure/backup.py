@@ -69,6 +69,14 @@ def create_backup(settings: Settings) -> dict[str, object]:
         with zipfile.ZipFile(temporary_archive, "w", zipfile.ZIP_DEFLATED) as archive:
             for path in root.rglob("*"):
                 if path.is_file():
-                    archive.write(path, path.relative_to(root).as_posix())
+                    # 照片本身已是壓縮格式，再壓一次幾乎不會變小，只會拖慢備份。
+                    compression = (
+                        zipfile.ZIP_STORED
+                        if path.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")
+                        else zipfile.ZIP_DEFLATED
+                    )
+                    archive.write(
+                        path, path.relative_to(root).as_posix(), compress_type=compression
+                    )
         temporary_archive.replace(final_archive)
     return {**manifest, "archive_name": archive_name}

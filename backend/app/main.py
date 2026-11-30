@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.middleware.gzip import GZipMiddleware
 
 from .api.routes import router as api_router
 from .core.config import get_settings
@@ -38,11 +39,26 @@ async def lifespan(_: FastAPI):
         worker.join(timeout=10)
 
 
+class HashedAssets(StaticFiles):
+    """Vite 產出的 index-* 檔名含內容雜湊，可長期快取；固定檔名的圖片只快取一天。"""
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            response.headers["Cache-Control"] = (
+                "public, max-age=31536000, immutable"
+                if path.startswith("index-")
+                else "public, max-age=86400"
+            )
+        return response
+
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Flowfolio API", version="0.1.0", lifespan=lifespan)
     app.add_exception_handler(DomainError, domain_error_handler)
     app.include_router(api_router)
+    # 圖片與 ZIP 類型會自動略過，只壓縮 JSON、JS、CSS 等文字內容。
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -51,7 +67,7 @@ def create_app() -> FastAPI:
     frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     assets = frontend_dist / "assets"
     if assets.is_dir():
-        app.mount("/assets", StaticFiles(directory=assets), name="assets")
+        app.mount("/assets", HashedAssets(directory=assets), name="assets")
 
     @app.get("/{path:path}")
     async def frontend(path: str, _: Request):
@@ -63,11 +79,11 @@ def create_app() -> FastAPI:
                 candidate.relative_to(frontend_dist.resolve())
             except ValueError:
                 return HTMLResponse("找不到路徑", status_code=404)
-            if candidate.is_file():
+            if candidate.is_file() and candidate.name != "index.html":
                 return FileResponse(candidate)
             index = frontend_dist / "index.html"
             if index.is_file():
-                return FileResponse(index)
+                return FileResponse(index, headers={"Cache-Control": "no-cache"})
         return HTMLResponse(
             (
                 "<h1>Flowfolio 前端尚未建置</h1>"
