@@ -149,7 +149,7 @@ test("沒有圖片的作品提示可編輯補圖，編輯時可追加圖片", as
   expect(uploads[0]).toContain("/api/v1/portfolio/empty/media");
 });
 
-test("連點新增只會建立一件作品，且儲存中按鈕不可再按", async ({ page }) => {
+test("連點新增只會建立一件作品，送出後畫面立刻更新", async ({ page }) => {
   await mockApi(page, { portfolio: [] });
   const creates = [];
   await page.route("**/api/v1/portfolio", async (route) => {
@@ -162,9 +162,11 @@ test("連點新增只會建立一件作品，且儲存中按鈕不可再按", as
   await page.locator('[name="project"]').fill("連點測試");
   const submit = page.getByRole("button", { name: "新增作品", exact: true });
   await submit.click();
-  await expect(page.getByRole("button", { name: "儲存中…" })).toBeDisabled();
+  // 伺服器回應前卡片已出現且不能操作，表單清空，再送一次會被必填欄位擋下。
+  await expect(page.locator(".portfolio-card.is-pending")).toContainText("連點測試");
+  await expect(page.locator('[name="project"]')).toHaveValue("");
   await page.locator("#portfolio-form").evaluate((form) => form.requestSubmit());
-  await expect(page.getByRole("button", { name: "新增作品", exact: true })).toBeVisible();
+  await expect(page.locator(".toast", { hasText: "作品已儲存" })).toBeVisible();
   expect(creates).toHaveLength(1);
 });
 
@@ -349,7 +351,7 @@ test("作品牆與相簿使用縮圖，原圖只在下載時取用", async ({ pa
   await expect(page.getByRole("link", { name: "下載原圖" })).toHaveAttribute("href", svg("111111"));
 });
 
-const manyWorks = Array.from({ length: 100 }, (_, index) => ({ id: `w${index}`, date: "2026-11-01", month: "2026-11", day: 1, name: `工作 ${index}`, type: "接案", income: "1", hours: "1", notes: "" }));
+const manyWorks = Array.from({ length: 100 }, (_, index) => ({ id: `w${index}`, date: "2026-11-01", month: "2026-11", day: 1, name: `工作 ${index}`, type: "接案", income: "1", hours: "1", work_minutes: 60, notes: "" }));
 
 test("長清單分頁載入，可載入全部；編輯不重新下載清單", async ({ page }) => {
   await mockApi(page, { works: manyWorks });
@@ -391,23 +393,64 @@ test("搜尋立即查詢、組字中不查，較慢的舊結果不會蓋掉新�
   expect(searches).toEqual(["", "舊", "新"]);
 });
 
-test("儲存中連點只送出一次", async ({ page }) => {
+test("送出後立刻顯示，伺服器拒絕時還原清單並填回表單", async ({ page }) => {
   await mockApi(page);
-  let posts = 0;
+  let release = () => {};
   await page.route("**/api/v1/todos", async (route) => {
     if (route.request().method() !== "POST") return route.fallback();
-    posts += 1;
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    await route.fulfill({ status: 201, contentType: "application/json", body: "{}" });
+    await new Promise((resolve) => { release = resolve; });
+    await route.fulfill({ status: 422, contentType: "application/json", body: JSON.stringify({ error: { message: "標題不可用" } }) });
   });
   await page.goto("/#/todos");
-  await page.locator('[name="title"]').fill("只送一次");
-  const submit = page.getByRole("button", { name: "新增待辦", exact: true });
-  await submit.click();
-  await expect(submit).toBeDisabled();
-  await page.locator("#todo-form").evaluate((form) => form.requestSubmit());
-  await expect(page.locator(".toast", { hasText: "待辦已儲存" })).toBeVisible();
-  expect(posts).toBe(1);
+  await page.locator('[name="title"]').fill("樂觀新增");
+  await page.getByRole("button", { name: "新增待辦", exact: true }).click();
+  const row = page.locator(".list-row.is-pending");
+  await expect(row).toContainText("樂觀新增");
+  await expect(row.getByRole("button", { name: "刪除" })).toBeDisabled();
+  await expect(page.locator('[name="title"]')).toHaveValue("");
+  release();
+  await expect(page.locator(".toast", { hasText: "標題不可用" })).toBeVisible();
+  await expect(page.locator(".list-row")).toHaveCount(0);
+  await expect(page.locator('[name="title"]')).toHaveValue("樂觀新增");
+});
+
+test("刪除工作立刻更新清單與合計，失敗時還原", async ({ page }) => {
+  await mockApi(page, { works: manyWorks.slice(0, 3) });
+  let release = () => {};
+  await page.route("**/api/v1/works/w0", async (route) => {
+    await new Promise((resolve) => { release = resolve; });
+    await route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+  });
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.goto("/#/works");
+  await expect(page.locator(".work-summary")).toContainText("共 3 筆");
+  await page.locator(".work-table tbody tr").first().getByRole("button", { name: "刪除" }).click();
+  await expect(page.locator(".work-summary")).toContainText("共 2 筆 · 收入 NT$ 2 · 2.00 小時");
+  release();
+  await expect(page.locator(".work-summary")).toContainText("共 3 筆");
+});
+
+test("圖片在背景上傳，期間可切換頁面", async ({ page }) => {
+  await mockApi(page, { portfolio: [] });
+  let release = () => {};
+  const created = { id: "bg", date: "2026-11-22", project: "背景上傳", category: "未分類", content: "", media: [] };
+  await page.route("**/api/v1/portfolio", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(created) });
+  });
+  await page.route("**/api/v1/portfolio/bg/media", async (route) => {
+    await new Promise((resolve) => { release = resolve; });
+    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(created) });
+  });
+  await page.goto("/#/portfolio");
+  await page.locator('[name="project"]').fill("背景上傳");
+  await page.locator('[name="files"]').setInputFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from("x") });
+  await page.getByRole("button", { name: "新增作品", exact: true }).click();
+  await expect(page.locator(".upload-badge")).toBeVisible();
+  await page.evaluate(() => { location.hash = "#/todos"; });
+  await expect(page.getByRole("button", { name: "新增待辦" })).toBeVisible();
+  release();
+  await expect(page.locator(".toast", { hasText: "圖片上傳完成" })).toBeVisible();
 });
 
 test("切回看過的頁面先顯示上次資料，伺服器回應後更新", async ({ page }) => {

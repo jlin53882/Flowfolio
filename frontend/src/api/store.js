@@ -6,6 +6,9 @@ export const PAGE_SIZE = 40;
 // 其他路徑（總覽、分析、健康檢查）直接存回應內容。
 const cache = new Map();
 const inflight = new Set();
+// 尚未被伺服器確認的變更，顯示時疊在快取上；失敗時移除即可還原。
+const pending = [];
+let generation = 0;
 const LIST_PATH = /^\/api\/v1\/(works|todos|goals|portfolio)(\?|$)/;
 
 function pagePath(key, offset, limit) {
@@ -14,6 +17,11 @@ function pagePath(key, offset, limit) {
 
 const loadedCount = (key) => cache.get(key)?.items?.length ?? 0;
 
+function view(key) {
+  const data = cache.get(key);
+  return data === undefined ? undefined : pending.reduce((result, change) => change(key, result), data);
+}
+
 /** 向伺服器讀最新內容並寫入快取；清單會一次讀回目前已載入的筆數。 */
 async function refresh(key) {
   const isList = LIST_PATH.test(key);
@@ -21,7 +29,10 @@ async function refresh(key) {
   try {
     for (;;) {
       const limit = Math.max(PAGE_SIZE, loadedCount(key));
+      const started = generation;
       const data = await api(isList ? pagePath(key, 0, limit) : key);
+      // 讀取期間有寫入完成時，這份回應可能是舊的，重讀。
+      if (started !== generation) continue;
       // 讀取期間又載入了更多頁時，重讀一次，避免快取比畫面短。
       if (isList && loadedCount(key) > limit) continue;
       cache.set(key, data);
@@ -38,21 +49,21 @@ async function refresh(key) {
  * 沒有快取又讀取失敗時丟出錯誤；有快取時改呼叫 onStale。
  */
 export async function load(key, show, { local = false, isLive = () => true, onStale } = {}) {
-  const cached = cache.get(key);
+  const cached = view(key);
   let shown;
   if (cached !== undefined) {
     shown = JSON.stringify(cached);
     show(cached);
     if (local) return;
   }
-  let latest;
   try {
-    latest = await refresh(key);
+    await refresh(key);
   } catch (error) {
     if (cached === undefined) throw error;
     if (isLive()) onStale?.(error);
     return;
   }
+  const latest = view(key);
   if (isLive() && JSON.stringify(latest) !== shown) show(latest);
 }
 
@@ -73,4 +84,28 @@ export async function loadMore(key) {
   entry.items.push(...added);
   entry.total = page.total;
   return { added, remaining: entry.total - entry.items.length };
+}
+
+/**
+ * 先套用變更並呼叫 onApply 重畫，再送出請求。
+ * 成功時把伺服器結果寫進快取；失敗時移除變更並丟出錯誤，由呼叫端重畫。
+ */
+export async function mutate(change, request, onApply) {
+  pending.push(change);
+  try {
+    onApply();
+    const result = await request();
+    for (const [key, data] of cache) cache.set(key, change(key, data, result));
+    return result;
+  } finally {
+    pending.splice(pending.indexOf(change), 1);
+    generation += 1;
+  }
+}
+
+/** 寫入後在背景更新總覽與分析等彙總資料。 */
+export function refreshSummaries() {
+  for (const key of cache.keys()) {
+    if (!LIST_PATH.test(key) && key !== "/health") refresh(key).catch(() => {});
+  }
 }

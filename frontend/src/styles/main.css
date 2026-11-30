@@ -118,6 +118,8 @@ h3 { font-size: 15px; margin: 0; }
 .two-column > .c-card { min-height: 220px; }
 .stack-list { display: grid; gap: 8px; }
 .list-row { min-width: 0; display: flex; align-items: center; gap: 10px; border: 1px solid var(--glass-border); border-radius: 12px; padding: 11px 12px; background: var(--glass-surface-soft); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.is-pending { opacity: .6; }
+.upload-badge { position: absolute; left: 8px; bottom: 8px; padding: 4px 8px; border-radius: 999px; background: rgb(2 8 20 / 70%); color: #fff; font-size: 12px; }
 .list-row.is-done { opacity: .55; }
 .list-row.is-done strong { text-decoration: line-through; }
 .row-main { flex: 1; min-width: 0; }
