@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import io
-import json
 import uuid
 from datetime import date
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from PIL import Image
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -16,7 +15,7 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.errors import DomainError
 from ..db.models import PortfolioMedia
-from ..db.session import get_db
+from ..db.session import get_db, get_engine
 from ..infrastructure.backup import create_backup
 from ..infrastructure.exports import quote_csv_bytes, quote_pdf_bytes, safe_filename
 from ..infrastructure.images import ensure_variants, remove_variants, variant_path
@@ -51,18 +50,22 @@ from ..services import (
     delete_todo,
     delete_work,
     duplicate_quote,
-    export_data,
     get_goal,
     get_media,
     get_portfolio,
     get_work,
     goal_to_dict,
+    iter_export_json,
     list_goals,
     list_portfolio,
     list_practice,
     list_quotes,
     list_todos,
     list_works,
+    page_goals,
+    page_portfolio,
+    page_todos,
+    page_works,
     portfolio_to_dict,
     quote_to_dict,
     save_quote,
@@ -76,6 +79,8 @@ from ..services import (
 )
 
 router = APIRouter(prefix="/api/v1")
+PAGE_LIMIT = Query(default=None, ge=1, le=10000)
+PAGE_OFFSET = Query(default=0, ge=0)
 
 
 @router.get("/dashboard")
@@ -91,10 +96,15 @@ def read_works(
     search: str | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    limit: int | None = PAGE_LIMIT,
+    offset: int = PAGE_OFFSET,
     db: Session = Depends(get_db),
 ):
     # 內容已是 JSON 原生型別，直接回應可省下大量清單的逐欄轉換時間。
-    return JSONResponse(list_works(db, search, date_from, date_to))
+    # 帶 limit 時回傳一頁與合計；不帶則維持原本的完整陣列。
+    if limit is None:
+        return JSONResponse(list_works(db, search, date_from, date_to))
+    return JSONResponse(page_works(db, limit, offset, search, date_from, date_to))
 
 
 @router.post("/works", status_code=201)
@@ -119,8 +129,15 @@ def remove_work(item_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/todos")
-def read_todos(on_date: date | None = None, db: Session = Depends(get_db)):
-    return JSONResponse(list_todos(db, on_date))
+def read_todos(
+    on_date: date | None = None,
+    limit: int | None = PAGE_LIMIT,
+    offset: int = PAGE_OFFSET,
+    db: Session = Depends(get_db),
+):
+    if limit is None:
+        return JSONResponse(list_todos(db, on_date))
+    return JSONResponse(page_todos(db, limit, offset, on_date))
 
 
 @router.post("/todos", status_code=201)
@@ -161,8 +178,15 @@ def remove_practice(item_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/goals")
-def read_goals(status: str | None = None, db: Session = Depends(get_db)):
-    return JSONResponse(list_goals(db, status))
+def read_goals(
+    status: str | None = None,
+    limit: int | None = PAGE_LIMIT,
+    offset: int = PAGE_OFFSET,
+    db: Session = Depends(get_db),
+):
+    if limit is None:
+        return JSONResponse(list_goals(db, status))
+    return JSONResponse(page_goals(db, limit, offset, status))
 
 
 @router.post("/goals", status_code=201)
@@ -247,8 +271,15 @@ def remove_quote(item_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/portfolio")
-def read_portfolio(search: str | None = None, db: Session = Depends(get_db)):
-    return list_portfolio(db, search)
+def read_portfolio(
+    search: str | None = None,
+    limit: int | None = PAGE_LIMIT,
+    offset: int = PAGE_OFFSET,
+    db: Session = Depends(get_db),
+):
+    if limit is None:
+        return JSONResponse(list_portfolio(db, search))
+    return JSONResponse(page_portfolio(db, limit, offset, search))
 
 
 @router.post("/portfolio", status_code=201)
@@ -384,9 +415,14 @@ def read_analytics(months: int = 6, db: Session = Depends(get_db)):
 
 
 @router.get("/maintenance/export")
-def export_all_data(db: Session = Depends(get_db)):
-    return Response(
-        content=json.dumps(export_data(db), ensure_ascii=False, indent=2).encode("utf-8"),
+def export_all_data():
+    # 串流回應送出時依賴注入的連線可能已關閉，所以在產生器內自行開關。
+    def content():
+        with Session(get_engine()) as db:
+            yield from iter_export_json(db)
+
+    return StreamingResponse(
+        content(),
         media_type="application/json; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="flowfolio-export.json"'},
     )

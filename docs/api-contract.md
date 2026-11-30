@@ -13,7 +13,7 @@
 }
 ```
 
-## 主要端點
+## 分頁\n\n`works`、`todos`、`goals`、`portfolio` 的列表可帶 `limit`（1–10000）與 `offset`，回傳 `{items, total}`；`works` 另附整個篩選範圍的 `income` 與 `work_minutes`。不帶 `limit` 時回傳完整陣列。\n\n## 主要端點
 
 | 方法 | 路徑 | 用途 |
 | --- | --- | --- |

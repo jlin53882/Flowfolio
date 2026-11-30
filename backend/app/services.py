@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from collections import defaultdict
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, time
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -205,8 +207,15 @@ def list_works(
 ) -> list[dict[str, Any]]:
     # 清單只讀欄位值，不建立 ORM 物件，大量資料時快得多。
     query = select(*WorkRecord.__table__.c).order_by(
-        WorkRecord.date.desc(), WorkRecord.created_at.desc()
+        WorkRecord.date.desc(), WorkRecord.created_at.desc(), WorkRecord.id
     )
+    query = _filter_works(query, search, date_from, date_to)
+    return [work_to_dict(item) for item in db.execute(query).all()]
+
+
+def _filter_works(
+    query: Select, search: str | None, date_from: date | None, date_to: date | None
+) -> Select:
     if search:
         pattern = f"%{search.strip()}%"
         query = query.where(
@@ -220,7 +229,40 @@ def list_works(
         query = query.where(WorkRecord.date >= date_from)
     if date_to:
         query = query.where(WorkRecord.date <= date_to)
-    return [work_to_dict(item) for item in db.execute(query).all()]
+    return query
+
+
+def page_works(
+    db: Session,
+    limit: int,
+    offset: int,
+    search: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> dict[str, Any]:
+    """一頁工作紀錄，附上整個篩選範圍（不只本頁）的筆數與合計。"""
+    query = select(*WorkRecord.__table__.c).order_by(
+        WorkRecord.date.desc(), WorkRecord.created_at.desc(), WorkRecord.id
+    )
+    query = _filter_works(query, search, date_from, date_to).limit(limit).offset(offset)
+    totals = db.execute(
+        _filter_works(
+            select(
+                func.count(WorkRecord.id),
+                func.coalesce(func.sum(WorkRecord.income_minor), 0),
+                func.coalesce(func.sum(WorkRecord.work_minutes), 0),
+            ),
+            search,
+            date_from,
+            date_to,
+        )
+    ).one()
+    return {
+        "items": [work_to_dict(item) for item in db.execute(query).all()],
+        "total": totals[0],
+        "income": money_str(totals[1]),
+        "work_minutes": totals[2],
+    }
 
 
 def get_work(db: Session, item_id: str) -> WorkRecord:
@@ -296,12 +338,27 @@ def delete_work(db: Session, item_id: str) -> None:
 
 
 def list_todos(db: Session, on_date: date | None = None) -> list[dict[str, Any]]:
+    query = _todos_query(on_date)
+    return [todo_to_dict(item) for item in db.execute(query).all()]
+
+
+def _todos_query(on_date: date | None) -> Select:
     query = select(*Todo.__table__.c).order_by(
-        Todo.date.desc(), Todo.time.asc(), Todo.created_at.desc()
+        Todo.date.desc(), Todo.time.asc(), Todo.created_at.desc(), Todo.id
     )
     if on_date:
         query = query.where(Todo.date == on_date)
-    return [todo_to_dict(item) for item in db.execute(query).all()]
+    return query
+
+
+def page_todos(
+    db: Session, limit: int, offset: int, on_date: date | None = None
+) -> dict[str, Any]:
+    count = select(func.count(Todo.id))
+    if on_date:
+        count = count.where(Todo.date == on_date)
+    rows = db.execute(_todos_query(on_date).limit(limit).offset(offset)).all()
+    return {"items": [todo_to_dict(item) for item in rows], "total": db.scalar(count)}
 
 
 def get_todo(db: Session, item_id: str) -> Todo:
@@ -419,7 +476,9 @@ def _refresh_goal_status(goal: Goal) -> None:
 RECENT_PROGRESS_LOGS = 5
 
 
-def _recent_progress_logs(db: Session, goal_ids: Select) -> dict[str, list[GoalProgressLog]]:
+def _recent_progress_logs(
+    db: Session, goal_ids: Select | list[str]
+) -> dict[str, list[GoalProgressLog]]:
     """一次取回每個目標最新幾筆進度；排序與 Goal.progress_logs 相同。"""
     ranked = (
         select(
@@ -481,13 +540,31 @@ def goal_to_dict(item: Goal, logs: list[GoalProgressLog] | None = None) -> dict[
 
 
 def list_goals(db: Session, status: str | None = None) -> list[dict[str, Any]]:
-    query = select(Goal).order_by(Goal.status.asc(), Goal.created_at.desc())
+    query = _goals_query(status)
     goal_ids = select(Goal.id)
     if status:
-        query = query.where(Goal.status == status)
         goal_ids = goal_ids.where(Goal.status == status)
     logs = _recent_progress_logs(db, goal_ids)
     return [goal_to_dict(item, logs.get(item.id, [])) for item in db.scalars(query).all()]
+
+
+def _goals_query(status: str | None) -> Select:
+    query = select(Goal).order_by(Goal.status.asc(), Goal.created_at.desc(), Goal.id)
+    return query.where(Goal.status == status) if status else query
+
+
+def page_goals(
+    db: Session, limit: int, offset: int, status: str | None = None
+) -> dict[str, Any]:
+    count = select(func.count(Goal.id))
+    if status:
+        count = count.where(Goal.status == status)
+    items = db.scalars(_goals_query(status).limit(limit).offset(offset)).all()
+    logs = _recent_progress_logs(db, [item.id for item in items])
+    return {
+        "items": [goal_to_dict(item, logs.get(item.id, [])) for item in items],
+        "total": db.scalar(count),
+    }
 
 
 def get_goal(db: Session, item_id: str) -> Goal:
@@ -663,11 +740,30 @@ def duplicate_quote(db: Session, item_id: str) -> dict[str, Any]:
 
 
 def list_portfolio(db: Session, search: str | None = None) -> list[dict[str, Any]]:
-    query = (
+    query = _filter_portfolio(_portfolio_query(), search)
+    return [portfolio_to_dict(item) for item in db.scalars(query).all()]
+
+
+def page_portfolio(
+    db: Session, limit: int, offset: int, search: str | None = None
+) -> dict[str, Any]:
+    query = _filter_portfolio(_portfolio_query(), search).limit(limit).offset(offset)
+    count = _filter_portfolio(select(func.count(PortfolioItem.id)), search)
+    return {
+        "items": [portfolio_to_dict(item) for item in db.scalars(query).all()],
+        "total": db.scalar(count),
+    }
+
+
+def _portfolio_query() -> Select:
+    return (
         select(PortfolioItem)
         .options(selectinload(PortfolioItem.media))
-        .order_by(PortfolioItem.date.desc(), PortfolioItem.time.desc())
+        .order_by(PortfolioItem.date.desc(), PortfolioItem.time.desc(), PortfolioItem.id)
     )
+
+
+def _filter_portfolio(query: Select, search: str | None) -> Select:
     if search:
         pattern = f"%{search.strip()}%"
         query = query.where(
@@ -677,7 +773,7 @@ def list_portfolio(db: Session, search: str | None = None) -> list[dict[str, Any
                 PortfolioItem.content.ilike(pattern),
             )
         )
-    return [portfolio_to_dict(item) for item in db.scalars(query).all()]
+    return query
 
 
 def get_portfolio(db: Session, item_id: str) -> PortfolioItem:
@@ -780,7 +876,7 @@ def dashboard(db: Session, month: str, selected_date: date) -> dict[str, Any]:
     recent_practice = db.scalars(
         select(PracticeRecord).order_by(PracticeRecord.created_at.desc()).limit(5)
     ).all()
-    goals = db.scalars(select(Goal)).all()
+    goals = dict(db.execute(select(Goal.status, func.count(Goal.id)).group_by(Goal.status)).all())
     recent = sorted(
         [
             {
@@ -817,8 +913,8 @@ def dashboard(db: Session, month: str, selected_date: date) -> dict[str, Any]:
         "income": money_str(sum(item.income_minor for item in works)),
         "work_minutes": sum(item.work_minutes for item in works),
         "practice_seconds": sum(item.duration_seconds for item in practices),
-        "active_goals": sum(item.status == "active" for item in goals),
-        "completed_goals": sum(item.status == "completed" for item in goals),
+        "active_goals": goals.get("active", 0),
+        "completed_goals": goals.get("completed", 0),
         "completion_rate": completion_rate(day_total, day_completed),
         "daily": daily,
         "recent": recent,
@@ -827,10 +923,20 @@ def dashboard(db: Session, month: str, selected_date: date) -> dict[str, Any]:
 
 def analytics(db: Session, months: int = 6) -> list[dict[str, Any]]:
     months = max(1, min(months, 24))
+    # 先由資料庫按月加總，不把每一筆紀錄讀進記憶體。
     works = db.execute(
-        select(WorkRecord.date, WorkRecord.income_minor, WorkRecord.work_minutes)
+        select(
+            func.min(WorkRecord.date).label("date"),
+            func.sum(WorkRecord.income_minor).label("income_minor"),
+            func.sum(WorkRecord.work_minutes).label("work_minutes"),
+        ).group_by(func.strftime("%Y-%m", WorkRecord.date))
     ).all()
-    practices = db.execute(select(PracticeRecord.date, PracticeRecord.duration_seconds)).all()
+    practices = db.execute(
+        select(
+            func.min(PracticeRecord.date).label("date"),
+            func.sum(PracticeRecord.duration_seconds).label("duration_seconds"),
+        ).group_by(func.strftime("%Y-%m", PracticeRecord.date))
+    ).all()
     return aggregate_months(
         [(row.date, row.income_minor, row.work_minutes) for row in works],
         [(row.date, row.duration_seconds) for row in practices],
@@ -838,17 +944,28 @@ def analytics(db: Session, months: int = 6) -> list[dict[str, Any]]:
     )
 
 
-def export_data(db: Session) -> dict[str, Any]:
-    return {
-        "version": 1,
-        "exported_at": datetime.utcnow().isoformat() + "Z",
-        "works": list_works(db),
-        "todos": list_todos(db),
-        "practice": list_practice(db),
-        "goals": list_goals(db),
-        "quotes": list_quotes(db),
-        "portfolio": list_portfolio(db),
-    }
+EXPORT_SECTIONS = (
+    ("works", list_works),
+    ("todos", list_todos),
+    ("practice", list_practice),
+    ("goals", list_goals),
+    ("quotes", list_quotes),
+    ("portfolio", list_portfolio),
+)
+
+
+def iter_export_json(db: Session) -> Iterator[str]:
+    """分段產生匯出 JSON（縮排 2 格）；開頭先送出，讓下載立即開始。"""
+    exported_at = datetime.now(UTC).replace(tzinfo=None).isoformat() + "Z"
+    yield f'{{\n  "version": 1,\n  "exported_at": "{exported_at}"'
+    for name, load in EXPORT_SECTIONS:
+        rows = load(db)
+        yield f',\n  "{name}": ['
+        for index, row in enumerate(rows):
+            body = json.dumps(row, ensure_ascii=False, indent=2).replace("\n", "\n    ")
+            yield f'{"," if index else ""}\n    {body}'
+        yield "\n  ]" if rows else "]"
+    yield "\n}"
 
 
 def get_setting(db: Session, key: str, default: str = "") -> str:

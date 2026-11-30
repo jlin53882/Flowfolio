@@ -296,3 +296,65 @@ def test_goal_list_returns_latest_five_progress_logs_per_goal(client):
         values = [log["current_value"] for log in goal["progress_logs"]]
         assert values == ["7", "6", "5", "4", "3"]
         assert goal == client.get(f"/api/v1/goals/{goal['id']}").json()
+
+
+def test_work_pages_cover_the_full_list_with_totals(client):
+    for index in range(7):
+        client.post(
+            "/api/v1/works",
+            json={
+                "month": "2026-10",
+                "day": index % 3,
+                "name": f"分頁 {index}",
+                "type": "工作",
+                "income": "100",
+                "hours": "0.5",
+            },
+        )
+    full = client.get("/api/v1/works").json()
+    paged = []
+    for offset in (0, 3, 6):
+        page = client.get(f"/api/v1/works?limit=3&offset={offset}").json()
+        assert (page["total"], page["income"], page["work_minutes"]) == (7, "700", 210)
+        paged.extend(page["items"])
+    assert paged == full
+    searched = client.get("/api/v1/works?limit=3&search=分頁 1").json()
+    assert (searched["total"], searched["income"]) == (1, "100")
+    empty = client.get("/api/v1/works?limit=3&search=沒有").json()
+    assert empty == {"items": [], "total": 0, "income": "0", "work_minutes": 0}
+    assert client.get("/api/v1/works?limit=0").status_code == 422
+
+
+def test_other_lists_support_pages(client):
+    for index in range(3):
+        client.post("/api/v1/todos", json={"date": "2026-11-02", "title": f"t{index}"})
+        client.post("/api/v1/goals", json={"title": f"g{index}"})
+        client.post("/api/v1/portfolio", json={"date": "2026-11-02", "project": f"p{index}"})
+    for path in ("todos", "goals", "portfolio"):
+        full = client.get(f"/api/v1/{path}").json()
+        first = client.get(f"/api/v1/{path}?limit=2").json()
+        rest = client.get(f"/api/v1/{path}?limit=2&offset=2").json()
+        assert first["total"] == 3
+        assert first["items"] + rest["items"] == full
+    assert client.get("/api/v1/goals?limit=2&status=completed").json()["total"] == 0
+
+
+def test_export_streams_the_same_structure(client):
+    empty = client.get("/api/v1/maintenance/export").json()
+    assert empty["works"] == [] and empty["version"] == 1
+    client.post("/api/v1/todos", json={"date": "2026-11-02", "title": "匯出\n換行"})
+    client.post("/api/v1/todos", json={"date": "2026-11-03", "title": "第二筆"})
+    response = client.get("/api/v1/maintenance/export")
+    assert "attachment" in response.headers["content-disposition"]
+    exported = response.json()
+    assert exported["todos"] == client.get("/api/v1/todos").json()
+    assert list(exported) == [
+        "version",
+        "exported_at",
+        "works",
+        "todos",
+        "practice",
+        "goals",
+        "quotes",
+        "portfolio",
+    ]
