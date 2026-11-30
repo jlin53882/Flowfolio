@@ -10,6 +10,7 @@ from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, File, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from PIL import Image
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
@@ -277,6 +278,7 @@ async def add_portfolio_media(
     settings.media_dir.mkdir(parents=True, exist_ok=True)
     created: list[Path] = []
     pending: list[tuple[str, Path]] = []
+    added: list[PortfolioMedia] = []
     allowed = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
     try:
         for file in files:
@@ -300,7 +302,7 @@ async def add_portfolio_media(
             destination.write_bytes(data)
             created.append(destination)
             pending.append((media_id, destination))
-            db.add(
+            added.append(
                 PortfolioMedia(
                     id=media_id,
                     portfolio_item_id=item.id,
@@ -308,10 +310,20 @@ async def add_portfolio_media(
                     original_name=Path(file.filename or "image").name,
                     mime_type=file.content_type,
                     size_bytes=len(data),
-                    position=len(item.media),
                     missing=False,
                 )
             )
+        # 排序值在讀完所有檔案後才指定（之後到 commit 沒有 await），
+        # 依選取順序接在現有圖片後面，同時上傳也不會重號。
+        last = db.scalar(
+            select(func.max(PortfolioMedia.position)).where(
+                PortfolioMedia.portfolio_item_id == item.id
+            )
+        )
+        start = 0 if last is None else last + 1
+        for position, media in enumerate(added, start):
+            media.position = position
+        db.add_all(added)
         db.commit()
     except Exception:
         db.rollback()

@@ -256,3 +256,24 @@ def test_works_can_be_filtered_by_month_range(client):
     )
     items = client.get("/api/v1/works?date_from=2025-05-01&date_to=2025-07-31").json()
     assert [item["name"] for item in items] == ["七月單日", "五月整月"]
+
+
+def test_portfolio_media_keeps_upload_order(client):
+    item_id = client.post(
+        "/api/v1/portfolio", json={"date": "2026-11-02", "project": "排序"}
+    ).json()["id"]
+    stream = io.BytesIO()
+    Image.new("RGB", (12, 12), "#0f766e").save(stream, format="PNG")
+
+    def upload(*names):
+        files = [("files", (name, stream.getvalue(), "image/png")) for name in names]
+        return client.post(f"/api/v1/portfolio/{item_id}/media", files=files).json()["media"]
+
+    upload("c.png", "a.png")
+    media = upload("b.png", "d.png")
+    assert [(row["original_name"], row["position"]) for row in media] == [
+        ("c.png", 0),
+        ("a.png", 1),
+        ("b.png", 2),
+        ("d.png", 3),
+    ]
