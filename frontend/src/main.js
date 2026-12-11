@@ -3,6 +3,7 @@ import { addItem, moveGoal, removeItem, updateItem } from "./api/changes.js";
 import { load, loadMore, mutate, prefetch, refreshSummaries } from "./api/store.js";
 import { dateText, duration, hours, money, monthOf, today } from "./utils/format.js";
 import { renderGallery } from "./gallery.js";
+import "./styles/kai-font.css";
 import "./styles/main.css";
 
 const app = document.querySelector("#app");
