@@ -41,6 +41,8 @@
 | GET | `/api/v1/gallery/albums/{id}/photos` | 相簿照片，依拍攝日期新到舊；`limit`（預設 60、最多 500）與 `offset`，回傳 `{items, total}` |
 | POST | `/api/v1/gallery/albums/{id}/photos` | JPG、PNG、WebP 多檔上傳（一次最多 50 張，單張 8 MB、8000px）；任一張失敗整批還原。拍攝日期讀 EXIF，沒有則用上傳當天。回傳 `{added, album}` |
 | POST | `/api/v1/gallery/photos/delete` | 依 `{ids}`（1–500 個）刪除照片與縮圖，回傳 `{deleted}`；不存在的 ID 會略過 |
+| GET | `/api/v1/gallery/album-names` | 相簿名稱的 JSON 字串陣列，給 iOS 捷徑挑選相簿；做法見 [ios-shortcut-google-photos.md](ios-shortcut-google-photos.md) |
+| POST | `/api/v1/gallery/upload` | 依相簿名稱上傳：表單欄位 `album`（既有相簿名稱）與 `files`；檔案沒標明格式時改看內容判斷。回傳 `{album, added, photo_count}` |
 | GET | `/api/v1/gallery/photos/{id}/file` | 以照片 ID 讀取圖片；`?variant=thumb`、`card`、`view` 同作品圖片 |
 | GET | `/api/v1/analytics/summary` | 月度統計 |
 | GET | `/api/v1/maintenance/export` | JSON 資料匯出 |

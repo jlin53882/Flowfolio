@@ -27,6 +27,9 @@ from .infrastructure.images import remove_variants
 logger = logging.getLogger(__name__)
 
 ALLOWED_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+# 有些用戶端（例如 iOS 捷徑）不會替檔案標明格式；這時改看檔案內容判斷。
+UNLABELED_TYPES = {None, "", "application/octet-stream"}
+FORMAT_TO_TYPE = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
 MAX_BYTES = 8 * 1024 * 1024
 MAX_PIXELS = 8000
 MAX_FILES_PER_UPLOAD = 50
@@ -74,6 +77,13 @@ def get_album(db: Session, album_id: str) -> PhotoAlbum:
     album = db.get(PhotoAlbum, album_id)
     if not album:
         raise DomainError("找不到相簿", 404, "album_not_found")
+    return album
+
+
+def get_album_by_name(db: Session, name: str) -> PhotoAlbum:
+    album = db.scalar(select(PhotoAlbum).where(PhotoAlbum.name == name.strip()))
+    if not album:
+        raise DomainError(f"找不到相簿「{name.strip()}」", 404, "album_not_found")
     return album
 
 
@@ -164,9 +174,10 @@ def _exif_date(image: Image.Image) -> date | None:
         return None
 
 
-async def read_upload(file: UploadFile) -> tuple[bytes, date | None]:
-    """驗證單張上傳圖片，回傳內容與 EXIF 拍攝日期。"""
-    if file.content_type not in ALLOWED_TYPES:
+async def read_upload(file: UploadFile) -> tuple[bytes, date | None, str]:
+    """驗證單張上傳圖片，回傳內容、EXIF 拍攝日期與圖片格式（MIME）。"""
+    declared = file.content_type
+    if declared not in ALLOWED_TYPES and declared not in UNLABELED_TYPES:
         raise DomainError("只接受 JPG、PNG 或 WebP 圖片", 422, "invalid_media_type")
     data = await file.read()
     if len(data) > MAX_BYTES:
@@ -178,11 +189,15 @@ async def read_upload(file: UploadFile) -> tuple[bytes, date | None]:
         with Image.open(io.BytesIO(data)) as image:
             width, height = image.size
             taken = _exif_date(image)
+            sniffed = FORMAT_TO_TYPE.get(image.format or "")
     except Exception as exc:
         raise DomainError("圖片內容無法驗證", 422, "invalid_media") from exc
+    mime = declared if declared in ALLOWED_TYPES else sniffed
+    if mime is None:
+        raise DomainError("只接受 JPG、PNG 或 WebP 圖片", 422, "invalid_media_type")
     if width > MAX_PIXELS or height > MAX_PIXELS:
         raise DomainError("圖片尺寸不可超過 8000px", 422, "media_dimensions")
-    return data, taken
+    return data, taken, mime
 
 
 async def add_photos(
@@ -196,9 +211,9 @@ async def add_photos(
     photos: list[Photo] = []
     try:
         for file in files:
-            data, taken = await read_upload(file)
+            data, taken, mime = await read_upload(file)
             photo_id = str(uuid.uuid4())
-            storage_key = f"gallery/{album.id}/{photo_id}{ALLOWED_TYPES[file.content_type]}"
+            storage_key = f"gallery/{album.id}/{photo_id}{ALLOWED_TYPES[mime]}"
             destination = settings.media_dir / storage_key
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
@@ -209,7 +224,7 @@ async def add_photos(
                     album_id=album.id,
                     storage_key=storage_key,
                     original_name=Path(file.filename or "image").name,
-                    mime_type=file.content_type,
+                    mime_type=mime,
                     size_bytes=len(data),
                     taken_date=taken or date.today(),
                 )

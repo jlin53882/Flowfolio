@@ -183,3 +183,60 @@ def test_gallery_does_not_touch_portfolio(client):
     album = make_album(client)
     upload(client, album["id"], ("a.png", png(), "image/png"))
     assert client.get("/api/v1/portfolio").json() == []
+
+
+def test_album_names_and_upload_by_album_name(client):
+    make_album(client, "日常")
+    make_album(client, "食物")
+    assert client.get("/api/v1/gallery/album-names").json() == ["日常", "食物"]
+
+    response = client.post(
+        "/api/v1/gallery/upload",
+        data={"album": " 食物 "},
+        files=[
+            ("files", ("a.jpg", jpeg_with_date("2026:03:04 10:00:00"), "image/jpeg")),
+            ("files", ("b.png", png(), "image/png")),
+        ],
+    )
+    assert response.status_code == 201
+    assert response.json() == {"album": "食物", "added": 2, "photo_count": 2}
+    albums = {row["name"]: row for row in client.get("/api/v1/gallery/albums").json()}
+    assert albums["食物"]["photo_count"] == 2
+    assert albums["日常"]["photo_count"] == 0
+    assert "2026-03-04" in {cover["taken_date"] for cover in albums["食物"]["covers"]}
+
+
+def test_upload_by_name_rejects_unknown_album(client):
+    response = client.post(
+        "/api/v1/gallery/upload",
+        data={"album": "不存在"},
+        files=[("files", ("a.png", png(), "image/png"))],
+    )
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "album_not_found"
+
+
+def test_unlabeled_upload_is_detected_from_content(client):
+    """iOS 捷徑可能不帶格式；改看內容判斷並存成正確副檔名與格式。"""
+    album = make_album(client)
+    for content_type in ("application/octet-stream", ""):
+        response = upload(
+            client,
+            album["id"],
+            ("blob", jpeg_with_date("2025:01:02 03:04:05"), content_type),
+            ("blob2", png(), content_type),
+        )
+        assert response.status_code == 201, response.text
+        added = response.json()["added"]
+        assert [row["mime_type"] for row in added] == ["image/jpeg", "image/png"]
+        assert added[0]["taken_date"] == "2025-01-02"
+    suffixes = {path.suffix for path in (get_settings().media_dir / "gallery").rglob("*.*")}
+    assert suffixes == {".jpg", ".png"}
+
+
+def test_unlabeled_non_image_is_still_rejected(client):
+    album = make_album(client)
+    response = upload(client, album["id"], ("note", b"hello world", "application/octet-stream"))
+    assert response.status_code == 422
+    assert upload(client, album["id"], ("n.txt", png(), "text/plain")).status_code == 422
+    assert client.get(f"/api/v1/gallery/albums/{album['id']}/photos").json()["total"] == 0

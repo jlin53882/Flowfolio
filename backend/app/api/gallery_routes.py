@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,7 @@ from ..gallery import (
     delete_album,
     delete_photos,
     get_album,
+    get_album_by_name,
     get_photo,
     list_albums,
     page_photos,
@@ -33,6 +34,32 @@ router = APIRouter(prefix="/api/v1/gallery")
 @router.get("/albums")
 def read_albums(db: Session = Depends(get_db)):
     return JSONResponse(list_albums(db))
+
+
+@router.get("/album-names")
+def read_album_names(db: Session = Depends(get_db)):
+    """只回相簿名稱清單，給 iOS 捷徑之類的簡單用戶端挑選相簿。"""
+    return JSONResponse([album["name"] for album in list_albums(db)])
+
+
+@router.post("/upload", status_code=201)
+async def upload_by_album_name(
+    background: BackgroundTasks,
+    album: str = Form(min_length=1, max_length=100),
+    files: list[UploadFile] = File(...),
+    db: Session = Depends(get_db),
+):
+    """依相簿名稱上傳（iOS 捷徑用）；檔案沒標明格式時改看內容判斷。"""
+    settings = get_settings()
+    target = get_album_by_name(db, album)
+    photos, paths = await add_photos(db, settings, target.id, files)
+    for photo, path in zip(photos, paths, strict=True):
+        background.add_task(ensure_variants, settings, photo.id, path)
+    return {
+        "album": target.name,
+        "added": len(photos),
+        "photo_count": album_to_dict(db, target)["photo_count"],
+    }
 
 
 @router.post("/albums", status_code=201)
