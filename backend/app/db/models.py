@@ -198,6 +198,34 @@ class PortfolioMedia(Base):
     portfolio_item: Mapped[PortfolioItem] = relationship(back_populates="media")
 
 
+class PhotoAlbum(Base, TimestampMixin):
+    """照片庫相簿；和作品集互相獨立。"""
+
+    __tablename__ = "photo_albums"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+
+    photos: Mapped[list[Photo]] = relationship(
+        back_populates="album", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class Photo(Base):
+    __tablename__ = "photos"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    album_id: Mapped[str] = mapped_column(
+        ForeignKey("photo_albums.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    storage_key: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
+    original_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    taken_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+
+    album: Mapped[PhotoAlbum] = relationship(back_populates="photos")
+
+
 class AppSetting(Base):
     __tablename__ = "app_settings"
     key: Mapped[str] = mapped_column(String(100), primary_key=True)

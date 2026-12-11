@@ -141,6 +141,22 @@ class PortfolioPatch(StrictModel):
     content: str | None = Field(default=None, max_length=10000)
 
 
+class AlbumWrite(StrictModel):
+    name: str = Field(min_length=1, max_length=100)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("相簿名稱不可空白")
+        return value
+
+
+class PhotoDelete(StrictModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+
+
 class BackupResponse(StrictModel):
     created_at: str
     file_count: int

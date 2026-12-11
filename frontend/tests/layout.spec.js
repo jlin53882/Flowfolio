@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const routes = ["dashboard", "works", "portfolio", "practice", "todos", "analytics", "settings"];
+const routes = ["dashboard", "works", "portfolio", "gallery", "practice", "todos", "analytics", "settings"];
 const viewports = [
   { name: "手機小尺寸", width: 360, height: 800 },
   { name: "手機標準尺寸", width: 390, height: 844 },
@@ -92,7 +92,7 @@ test("桌面與手機導覽都提供中文可理解名稱", async ({ page }) => 
   await expect(page.getByRole("img", { name: "Flowfolio 右上角品牌字樣" })).toBeVisible();
   await expect(page.locator(".brand strong")).toHaveText("Flowfolio");
   await expect(page.locator(".brand img")).toHaveCount(0);
-  await expect(page.locator(".sidebar-nav a[aria-label]")).toHaveCount(7);
+  await expect(page.locator(".sidebar-nav a[aria-label]")).toHaveCount(8);
 });
 
 test("右上角 Logo 僅在總覽頁顯示", async ({ page }) => {

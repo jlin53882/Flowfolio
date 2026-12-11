@@ -13,6 +13,8 @@
 | `quote_items` | 報價明細 | UUID、排序、說明、`quantity_milliunits`、`unit_price_minor` |
 | `portfolio_items` | 作品資訊 | UUID、日期、（相容）時間、名稱、分類、內容 |
 | `portfolio_media` | 作品圖片 | UUID、作品外鍵、應用產生的 storage key、格式、大小、排序、缺檔狀態 |
+| `photo_albums` | 照片庫相簿 | UUID、名稱（唯一）、建立與更新時間 |
+| `photos` | 照片庫照片 | UUID、相簿外鍵（刪除相簿時連帶刪除）、storage key（`gallery/<相簿 ID>/<照片 ID>.<副檔名>`）、原檔名、格式、大小、拍攝日期（EXIF，無則上傳日） |
 | `legacy_import_runs`、`legacy_import_items` | 移轉稽核 | 來源 SHA-256、來源序位、內容摘要、結果與目標 ID |
 
 所有主要紀錄都有 `created_at`、`updated_at`；外鍵設定刪除策略，列表使用日期、建立時間與穩定 ID 排序。

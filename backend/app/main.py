@@ -11,11 +11,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.middleware.gzip import GZipMiddleware
 
+from .api.gallery_routes import router as gallery_router
 from .api.routes import router as api_router
 from .core.config import get_settings
 from .core.errors import DomainError, domain_error_handler
 from .db.migrate import upgrade_database
-from .db.models import PortfolioMedia
+from .db.models import Photo, PortfolioMedia
 from .db.session import get_engine
 from .infrastructure.images import backfill_variants
 
@@ -27,7 +28,10 @@ async def lifespan(_: FastAPI):
     settings.media_dir.mkdir(parents=True, exist_ok=True)
     upgrade_database()
     with Session(get_engine()) as db:
-        media = db.execute(select(PortfolioMedia.id, PortfolioMedia.storage_key)).all()
+        media = [
+            *db.execute(select(PortfolioMedia.id, PortfolioMedia.storage_key)).all(),
+            *db.execute(select(Photo.id, Photo.storage_key)).all(),
+        ]
     # 在背景替既有圖片補產縮圖，不延後服務啟動。
     stop = Event()
     worker = Thread(target=backfill_variants, args=(settings, media, stop), daemon=True)
@@ -57,6 +61,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Flowfolio API", version="0.1.0", lifespan=lifespan)
     app.add_exception_handler(DomainError, domain_error_handler)
     app.include_router(api_router)
+    app.include_router(gallery_router)
     # 圖片與 ZIP 類型會自動略過，只壓縮 JSON、JS、CSS 等文字內容。
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
 

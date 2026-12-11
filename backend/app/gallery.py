@@ -1,0 +1,224 @@
+"""照片庫：相簿與照片的資料存取。
+
+照片放在 data/media/gallery/<相簿 ID>/ 底下，縮圖沿用作品圖片的衍生檔機制
+（以照片 ID 命名，和作品圖片的 ID 不會相撞）。
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import uuid
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+from fastapi import UploadFile
+from PIL import ExifTags, Image
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from .core.config import Settings
+from .core.errors import DomainError
+from .db.models import Photo, PhotoAlbum
+from .infrastructure.images import remove_variants
+
+logger = logging.getLogger(__name__)
+
+ALLOWED_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+MAX_BYTES = 8 * 1024 * 1024
+MAX_PIXELS = 8000
+MAX_FILES_PER_UPLOAD = 50
+COVER_COUNT = 6
+
+
+def photo_to_dict(photo: Photo) -> dict[str, Any]:
+    base = f"/api/v1/gallery/photos/{photo.id}/file"
+    return {
+        "id": photo.id,
+        "album_id": photo.album_id,
+        "original_name": photo.original_name,
+        "mime_type": photo.mime_type,
+        "size_bytes": photo.size_bytes,
+        "taken_date": photo.taken_date.isoformat(),
+        "url": base,
+        **{f"{name}_url": f"{base}?variant={name}" for name in ("thumb", "card", "view")},
+    }
+
+
+def _newest_first(query):
+    return query.order_by(Photo.taken_date.desc(), Photo.created_at.desc(), Photo.id)
+
+
+def album_to_dict(db: Session, album: PhotoAlbum) -> dict[str, Any]:
+    count = db.scalar(select(func.count(Photo.id)).where(Photo.album_id == album.id)) or 0
+    covers = db.scalars(
+        _newest_first(select(Photo).where(Photo.album_id == album.id)).limit(COVER_COUNT)
+    ).all()
+    return {
+        "id": album.id,
+        "name": album.name,
+        "photo_count": count,
+        "covers": [photo_to_dict(photo) for photo in covers],
+        "created_at": album.created_at.isoformat(),
+    }
+
+
+def list_albums(db: Session) -> list[dict[str, Any]]:
+    albums = db.scalars(select(PhotoAlbum).order_by(PhotoAlbum.created_at, PhotoAlbum.id)).all()
+    return [album_to_dict(db, album) for album in albums]
+
+
+def get_album(db: Session, album_id: str) -> PhotoAlbum:
+    album = db.get(PhotoAlbum, album_id)
+    if not album:
+        raise DomainError("找不到相簿", 404, "album_not_found")
+    return album
+
+
+def _commit_unique_name(db: Session) -> None:
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise DomainError("已經有同名的相簿", 409, "album_exists") from exc
+
+
+def create_album(db: Session, name: str) -> dict[str, Any]:
+    album = PhotoAlbum(name=name)
+    db.add(album)
+    _commit_unique_name(db)
+    return album_to_dict(db, album)
+
+
+def rename_album(db: Session, album_id: str, name: str) -> dict[str, Any]:
+    album = get_album(db, album_id)
+    album.name = name
+    _commit_unique_name(db)
+    return album_to_dict(db, album)
+
+
+def _remove_files(settings: Settings, rows: list[tuple[str, str]]) -> None:
+    """刪除照片原檔與縮圖；rows 為 (photo_id, storage_key)，檔案已不在也不算錯。"""
+    root = settings.media_dir.resolve()
+    for photo_id, key in rows:
+        remove_variants(settings, photo_id)
+        path = (settings.media_dir / key).resolve()
+        try:
+            path.relative_to(root)
+            path.unlink(missing_ok=True)
+        except (ValueError, OSError):
+            logger.warning("無法刪除照片檔案：%s", photo_id, exc_info=True)
+
+
+def delete_album(db: Session, settings: Settings, album_id: str) -> None:
+    album = get_album(db, album_id)
+    rows = [(photo.id, photo.storage_key) for photo in album.photos]
+    db.delete(album)
+    db.commit()
+    _remove_files(settings, rows)
+    try:
+        (settings.media_dir / "gallery" / album_id).rmdir()
+    except OSError:
+        pass
+
+
+def page_photos(db: Session, album_id: str, limit: int, offset: int) -> dict[str, Any]:
+    get_album(db, album_id)
+    query = _newest_first(select(Photo).where(Photo.album_id == album_id)).limit(limit)
+    total = db.scalar(select(func.count(Photo.id)).where(Photo.album_id == album_id))
+    return {
+        "items": [photo_to_dict(photo) for photo in db.scalars(query.offset(offset)).all()],
+        "total": total or 0,
+    }
+
+
+def delete_photos(db: Session, settings: Settings, ids: list[str]) -> int:
+    photos = db.scalars(select(Photo).where(Photo.id.in_(set(ids)))).all()
+    rows = [(photo.id, photo.storage_key) for photo in photos]
+    for photo in photos:
+        db.delete(photo)
+    db.commit()
+    _remove_files(settings, rows)
+    return len(rows)
+
+
+def get_photo(db: Session, photo_id: str) -> Photo:
+    photo = db.get(Photo, photo_id)
+    if not photo:
+        raise DomainError("找不到照片", 404, "photo_not_found")
+    return photo
+
+
+def _exif_date(image: Image.Image) -> date | None:
+    """讀拍攝日期（EXIF DateTimeOriginal，退而求其次用 DateTime）；讀不到回傳 None。"""
+    try:
+        exif = image.getexif()
+        raw = exif.get_ifd(ExifTags.IFD.Exif).get(ExifTags.Base.DateTimeOriginal)
+        raw = raw or exif.get(ExifTags.Base.DateTime)
+        if not raw:
+            return None
+        return datetime.strptime(str(raw).strip()[:19], "%Y:%m:%d %H:%M:%S").date()
+    except (ValueError, OSError, KeyError, AttributeError):
+        return None
+
+
+async def read_upload(file: UploadFile) -> tuple[bytes, date | None]:
+    """驗證單張上傳圖片，回傳內容與 EXIF 拍攝日期。"""
+    if file.content_type not in ALLOWED_TYPES:
+        raise DomainError("只接受 JPG、PNG 或 WebP 圖片", 422, "invalid_media_type")
+    data = await file.read()
+    if len(data) > MAX_BYTES:
+        raise DomainError("單張圖片不可超過 8 MB", 422, "media_too_large")
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image.verify()
+        # verify() 之後要重開才能讀尺寸與 EXIF。
+        with Image.open(io.BytesIO(data)) as image:
+            width, height = image.size
+            taken = _exif_date(image)
+    except Exception as exc:
+        raise DomainError("圖片內容無法驗證", 422, "invalid_media") from exc
+    if width > MAX_PIXELS or height > MAX_PIXELS:
+        raise DomainError("圖片尺寸不可超過 8000px", 422, "media_dimensions")
+    return data, taken
+
+
+async def add_photos(
+    db: Session, settings: Settings, album_id: str, files: list[UploadFile]
+) -> tuple[list[Photo], list[Path]]:
+    """寫入檔案並建立照片紀錄；任何一張失敗就整批還原。回傳新照片與其原檔路徑。"""
+    album = get_album(db, album_id)
+    if len(files) > MAX_FILES_PER_UPLOAD:
+        raise DomainError(f"一次最多上傳 {MAX_FILES_PER_UPLOAD} 張", 422, "too_many_files")
+    created: list[Path] = []
+    photos: list[Photo] = []
+    try:
+        for file in files:
+            data, taken = await read_upload(file)
+            photo_id = str(uuid.uuid4())
+            storage_key = f"gallery/{album.id}/{photo_id}{ALLOWED_TYPES[file.content_type]}"
+            destination = settings.media_dir / storage_key
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(data)
+            created.append(destination)
+            photos.append(
+                Photo(
+                    id=photo_id,
+                    album_id=album.id,
+                    storage_key=storage_key,
+                    original_name=Path(file.filename or "image").name,
+                    mime_type=file.content_type,
+                    size_bytes=len(data),
+                    taken_date=taken or date.today(),
+                )
+            )
+        db.add_all(photos)
+        db.commit()
+    except Exception:
+        db.rollback()
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
+    return photos, created

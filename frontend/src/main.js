@@ -2,6 +2,7 @@ import { api, ApiError, upload } from "./api/client.js";
 import { addItem, moveGoal, removeItem, updateItem } from "./api/changes.js";
 import { load, loadMore, mutate, prefetch, refreshSummaries } from "./api/store.js";
 import { dateText, duration, hours, money, monthOf, today } from "./utils/format.js";
+import { renderGallery } from "./gallery.js";
 import "./styles/main.css";
 
 const app = document.querySelector("#app");
@@ -9,6 +10,7 @@ const navItems = [
   ["dashboard", "總覽", "⌂", "main"],
   ["works", "工作紀錄", "▣", "main"],
   ["portfolio", "作品集", "▧", "main"],
+  ["gallery", "照片庫", "▦", "main"],
   ["practice", "目標", "◎", "main"],
   ["todos", "待辦", "✓", "main"],
   ["analytics", "分析", "◒", "manage"],
@@ -366,7 +368,7 @@ drawerQuery.addEventListener("change", () => {
 
 function renderPage(outlet) {
   reloadPage = () => {};
-  const pages = { dashboard: renderDashboard, works: renderWorks, portfolio: renderPortfolio, practice: renderGoals, todos: renderTodos, analytics: renderAnalytics, settings: renderSettings };
+  const pages = { dashboard: renderDashboard, works: renderWorks, portfolio: renderPortfolio, gallery: renderGalleryPage, practice: renderGoals, todos: renderTodos, analytics: renderAnalytics, settings: renderSettings };
   (pages[state.route] || renderDashboard)(outlet);
 }
 
@@ -908,14 +910,16 @@ function preloadAlbums(works) {
 function renderPortfolioGrid(grid, key, entry, edit, remove) {
   grid.replaceChildren(); if (!entry.items.length) { grid.append(emptyState("還沒有作品")); return; }
   whenIdle(() => preloadAlbums(entry.items));
-  renderList(grid, key, entry, (item) => { const cardNode = el("article", { className: "portfolio-card" }); const visual = el("div", { className: "portfolio-visual" }); if (item.media?.length) { const open = el("button", { className: "portfolio-open", type: "button", "aria-label": `查看「${item.project}」的 ${item.media.length} 張圖片` }); open.append(el("img", { src: item.media[0].card_url || item.media[0].url, alt: item.project, loading: "lazy", decoding: "async" })); open.addEventListener("click", () => openImageViewer(item.media, 0)); ["pointerdown", "focus"].forEach((type) => open.addEventListener(type, () => preloadImage(item.media[0].view_url))); visual.append(open); visual.append(el("span", { className: "media-count", text: `${item.media.length} 張` })); } else visual.append(el("span", { className: "visual-placeholder", text: "尚無圖片" }), el("small", { className: "visual-hint", text: "按「編輯」可補上圖片" })); const body = el("div", { className: "portfolio-body" }); body.append(el("div", { className: "c-eyebrow", text: item.category }), el("h3", { text: item.project }), el("p", { text: item.content || "尚未填寫內容" }), el("small", { className: "muted", text: dateText(item.date) })); const actions = el("div", { className: "actions" }); actions.append(button("編輯", "ghost small", () => edit(item)), button("刪除", "danger small", () => remove(item))); if (uploading.has(item.id)) visual.append(el("span", { className: "upload-badge", role: "status", text: "圖片上傳中…" })); body.append(actions); cardNode.append(visual, body); markPending(cardNode, item); return cardNode; });
+  renderList(grid, key, entry, (item) => { const cardNode = el("article", { className: "portfolio-card" }); const visual = el("div", { className: "portfolio-visual" }); if (item.media?.length) { const open = el("button", { className: "portfolio-open", type: "button", "aria-label": `查看「${item.project}」的 ${item.media.length} 張圖片` }); open.append(el("img", { src: item.media[0].card_url || item.media[0].url, alt: item.project, loading: "lazy", decoding: "async" })); open.addEventListener("click", () => openImageViewer(item.media, 0, { title: () => item.project })); ["pointerdown", "focus"].forEach((type) => open.addEventListener(type, () => preloadImage(item.media[0].view_url))); visual.append(open); visual.append(el("span", { className: "media-count", text: `${item.media.length} 張` })); } else visual.append(el("span", { className: "visual-placeholder", text: "尚無圖片" }), el("small", { className: "visual-hint", text: "按「編輯」可補上圖片" })); const body = el("div", { className: "portfolio-body" }); body.append(el("div", { className: "c-eyebrow", text: item.category }), el("h3", { text: item.project }), el("p", { text: item.content || "尚未填寫內容" }), el("small", { className: "muted", text: dateText(item.date) })); const actions = el("div", { className: "actions" }); actions.append(button("編輯", "ghost small", () => edit(item)), button("刪除", "danger small", () => remove(item))); if (uploading.has(item.id)) visual.append(el("span", { className: "upload-badge", role: "status", text: "圖片上傳中…" })); body.append(actions); cardNode.append(visual, body); markPending(cardNode, item); return cardNode; });
 }
 
-function openImageViewer(media, index) {
-  // 相簿式檢視：上一張／下一張、左右方向鍵、縮圖列，可瀏覽作品的全部圖片。
+// 全螢幕檢視器（作品集與照片庫共用）：黑底、上方返回鈕與標題、下方操作列，
+// 可左右方向鍵、滑動或縮圖列切換。options.title(item) 決定標題；options.onDelete(item) 有給才顯示「刪除」。
+function openImageViewer(media, index, options = {}) {
   let current = index;
-  const dialog = el("dialog", { className: "image-dialog", "aria-label": "作品圖片檢視" });
+  const dialog = el("dialog", { className: "image-dialog", "aria-label": "圖片檢視" });
   const image = el("img", {});
+  const title = el("strong", { className: "viewer-title-text" });
   const counter = el("span", { className: "viewer-counter", "aria-live": "polite" });
   const strip = el("div", { className: "viewer-strip" });
   const thumbs = media.map((item, position) => {
@@ -926,7 +930,7 @@ function openImageViewer(media, index) {
     return thumb;
   });
   const viewUrl = (item) => item.view_url || item.url;
-  const download = el("a", { className: "c-button ghost", text: "下載原圖" });
+  const download = el("a", { className: "viewer-action" }, [el("span", { className: "viewer-action-icon", "aria-hidden": "true", text: "⬇" }), el("span", { text: "下載原圖" })]);
   // 大圖還沒到之前先顯示小圖，切換時畫面立刻有回應；到齊後預載前後兩張。
   function showImage(item) {
     const loader = new Image();
@@ -949,26 +953,59 @@ function openImageViewer(media, index) {
     image.alt = media[current].original_name;
     download.href = media[current].url;
     download.setAttribute("download", media[current].original_name);
+    title.textContent = options.title?.(media[current]) || "";
     counter.textContent = `${current + 1} / ${media.length}`;
     thumbs.forEach((thumb, i) => { thumb.classList.toggle("active", i === current); if (i === current) thumb.setAttribute("aria-current", "true"); else thumb.removeAttribute("aria-current"); });
     thumbs[current].scrollIntoView?.({ block: "nearest", inline: "center" });
   }
-  const previous = button("‹", "button secondary viewer-nav", () => show(current - 1)); previous.setAttribute("aria-label", "上一張");
-  const next = button("›", "button secondary viewer-nav", () => show(current + 1)); next.setAttribute("aria-label", "下一張");
-  const close = button("關閉", "button secondary", () => dialog.close());
-  const stage = el("div", { className: "viewer-stage" }, [previous, image, next]);
-  const bar = el("div", { className: "dialog-actions viewer-bar" }, [counter, download, close]);
-  dialog.append(stage, bar);
+  const previous = el("button", { className: "viewer-nav", type: "button", "aria-label": "上一張", text: "‹" });
+  previous.addEventListener("click", () => show(current - 1));
+  const next = el("button", { className: "viewer-nav next", type: "button", "aria-label": "下一張", text: "›" });
+  next.addEventListener("click", () => show(current + 1));
+  const close = el("button", { className: "viewer-close", type: "button", "aria-label": "關閉", text: "‹" });
+  close.addEventListener("click", () => dialog.close());
+  const top = el("header", { className: "viewer-top" }, [close, el("div", { className: "viewer-title" }, [title, counter]), el("span", { className: "viewer-top-balance", "aria-hidden": "true" })]);
+  const stage = el("div", { className: "viewer-stage" }, [image, previous, next]);
+  const actions = el("footer", { className: "viewer-actions" }, [download]);
+  if (options.onDelete) {
+    const remove = el("button", { className: "viewer-action", type: "button" }, [el("span", { className: "viewer-action-icon", "aria-hidden": "true", text: "🗑" }), el("span", { text: "刪除" })]);
+    remove.addEventListener("click", async () => {
+      remove.disabled = true;
+      try { if (await options.onDelete(media[current])) dialog.close(); } finally { remove.disabled = false; }
+    });
+    actions.append(remove);
+  }
+  dialog.append(top, stage);
   if (media.length > 1) dialog.append(strip); else { previous.hidden = true; next.hidden = true; }
+  dialog.append(actions);
   dialog.addEventListener("keydown", (event) => {
     if (media.length < 2) return;
     if (event.key === "ArrowLeft") { event.preventDefault(); show(current - 1); }
     if (event.key === "ArrowRight") { event.preventDefault(); show(current + 1); }
   });
+  // 手機：在圖片上左右滑動切換。
+  let touchX = null;
+  stage.addEventListener("touchstart", (event) => { touchX = event.touches.length === 1 ? event.touches[0].clientX : null; }, { passive: true });
+  stage.addEventListener("touchend", (event) => {
+    if (touchX === null || media.length < 2) return;
+    const dx = event.changedTouches[0].clientX - touchX;
+    touchX = null;
+    if (Math.abs(dx) > 50) show(current + (dx < 0 ? 1 : -1));
+  }, { passive: true });
   document.body.append(dialog);
   show(index);
   dialog.showModal();
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
+}
+
+// 照片庫放在 gallery.js，共用的畫面工具與「未完成工作」計數由這裡交給它。
+const galleryHelpers = {
+  el, button, api, upload, toast, formatError, emptyState, pageFrame, uploadProgress, openImageViewer, preloadImage,
+  async track(task) { unsaved += 1; try { return await task(); } finally { unsaved -= 1; } },
+};
+
+function renderGalleryPage(outlet) {
+  return renderGallery(outlet, galleryHelpers);
 }
 
 const ANALYTICS_KEY = "/api/v1/analytics/summary?months=6";

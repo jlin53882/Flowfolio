@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+import io
+
+from app.core.config import get_settings
+from PIL import Image
+
+
+def png(color="#0f766e", size=(12, 12)) -> bytes:
+    stream = io.BytesIO()
+    Image.new("RGB", size, color).save(stream, format="PNG")
+    return stream.getvalue()
+
+
+def jpeg_with_date(stamp: str) -> bytes:
+    image = Image.new("RGB", (20, 20), "#aa5500")
+    exif = Image.Exif()
+    exif.get_ifd(0x8769)[36867] = stamp  # DateTimeOriginal
+    stream = io.BytesIO()
+    image.save(stream, format="JPEG", exif=exif)
+    return stream.getvalue()
+
+
+def make_album(client, name="日常"):
+    created = client.post("/api/v1/gallery/albums", json={"name": name})
+    assert created.status_code == 201
+    return created.json()
+
+
+def upload(client, album_id, *files):
+    return client.post(
+        f"/api/v1/gallery/albums/{album_id}/photos",
+        files=[("files", file) for file in files],
+    )
+
+
+def test_album_crud_and_unique_name(client):
+    album = make_album(client, "  食物  ")
+    assert album["name"] == "食物"
+    assert album["photo_count"] == 0
+    assert album["covers"] == []
+
+    assert client.post("/api/v1/gallery/albums", json={"name": "食物"}).status_code == 409
+    assert client.post("/api/v1/gallery/albums", json={"name": "   "}).status_code == 422
+
+    renamed = client.patch(f"/api/v1/gallery/albums/{album['id']}", json={"name": "美食"})
+    assert renamed.status_code == 200
+    assert renamed.json()["name"] == "美食"
+    other = make_album(client, "旅行")
+    clash = client.patch(f"/api/v1/gallery/albums/{other['id']}", json={"name": "美食"})
+    assert clash.status_code == 409
+    assert client.patch("/api/v1/gallery/albums/missing", json={"name": "x"}).status_code == 404
+
+    assert [row["name"] for row in client.get("/api/v1/gallery/albums").json()] == ["美食", "旅行"]
+    assert client.delete(f"/api/v1/gallery/albums/{other['id']}").status_code == 204
+    assert [row["name"] for row in client.get("/api/v1/gallery/albums").json()] == ["美食"]
+
+
+def test_upload_lists_by_taken_date_and_serves_variants(client):
+    album = make_album(client)
+    response = upload(
+        client,
+        album["id"],
+        ("old.jpg", jpeg_with_date("2025:03:04 10:20:30"), "image/jpeg"),
+        ("new.jpg", jpeg_with_date("2026:10:12 08:00:00"), "image/jpeg"),
+        ("none.png", png(), "image/png"),
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert len(body["added"]) == 3
+    assert body["album"]["photo_count"] == 3
+    dates = {row["original_name"]: row["taken_date"] for row in body["added"]}
+    assert dates["old.jpg"] == "2025-03-04"
+    assert dates["new.jpg"] == "2026-10-12"
+    assert dates["none.png"]  # 沒有 EXIF 時用上傳當天
+
+    listed = client.get(f"/api/v1/gallery/albums/{album['id']}/photos").json()
+    assert listed["total"] == 3
+    taken = [row["taken_date"] for row in listed["items"]]
+    assert taken == sorted(taken, reverse=True)
+    assert listed["items"][-1]["original_name"] == "old.jpg"
+
+    photo = body["added"][0]
+    original = client.get(photo["url"])
+    assert original.status_code == 200
+    assert "immutable" in original.headers["cache-control"]
+    for name in ("thumb", "card", "view"):
+        variant = client.get(photo[f"{name}_url"])
+        assert variant.status_code == 200
+        assert variant.headers["content-type"] == "image/webp"
+    assert len(list(get_settings().thumbnail_dir.glob(f"{photo['id']}_*.webp"))) == 3
+
+
+def test_photos_are_paged(client):
+    album = make_album(client)
+    upload(client, album["id"], *[(f"{i}.png", png(), "image/png") for i in range(5)])
+    first = client.get(f"/api/v1/gallery/albums/{album['id']}/photos?limit=2&offset=0").json()
+    second = client.get(f"/api/v1/gallery/albums/{album['id']}/photos?limit=2&offset=2").json()
+    third = client.get(f"/api/v1/gallery/albums/{album['id']}/photos?limit=2&offset=4").json()
+    assert (len(first["items"]), len(second["items"]), len(third["items"])) == (2, 2, 1)
+    assert first["total"] == 5
+    ids = [row["id"] for page in (first, second, third) for row in page["items"]]
+    assert len(set(ids)) == 5
+    assert client.get("/api/v1/gallery/albums/missing/photos").status_code == 404
+
+
+def test_album_cover_uses_newest_photos_and_caps_at_six(client):
+    album = make_album(client)
+    upload(
+        client,
+        album["id"],
+        ("a.jpg", jpeg_with_date("2020:01:01 00:00:00"), "image/jpeg"),
+        *[(f"{i}.jpg", jpeg_with_date("2026:05:05 00:00:00"), "image/jpeg") for i in range(6)],
+    )
+    row = client.get("/api/v1/gallery/albums").json()[0]
+    assert row["photo_count"] == 7
+    assert len(row["covers"]) == 6
+    assert all(cover["taken_date"] == "2026-05-05" for cover in row["covers"])
+
+
+def test_upload_validation_rolls_back_whole_batch(client):
+    album = make_album(client)
+    bad_type = upload(
+        client,
+        album["id"],
+        ("ok.png", png(), "image/png"),
+        ("note.txt", b"hello", "text/plain"),
+    )
+    assert bad_type.status_code == 422
+    assert bad_type.json()["error"]["code"] == "invalid_media_type"
+    broken = upload(client, album["id"], ("fake.png", b"not an image", "image/png"))
+    assert broken.status_code == 422
+    too_big = upload(client, album["id"], ("big.png", b"0" * (8 * 1024 * 1024 + 1), "image/png"))
+    assert too_big.status_code == 422
+    assert upload(client, "missing", ("ok.png", png(), "image/png")).status_code == 404
+
+    assert client.get(f"/api/v1/gallery/albums/{album['id']}/photos").json()["total"] == 0
+    assert not list((get_settings().media_dir / "gallery").rglob("*.png"))
+
+
+def test_upload_limits_files_per_request(client):
+    album = make_album(client)
+    files = [(f"{i}.png", png(), "image/png") for i in range(51)]
+    response = upload(client, album["id"], *files)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "too_many_files"
+
+
+def test_delete_photos_removes_files_and_variants(client):
+    album = make_album(client)
+    added = upload(
+        client, album["id"], ("a.png", png(), "image/png"), ("b.png", png("#fff"), "image/png")
+    ).json()["added"]
+    for photo in added:
+        client.get(photo["thumb_url"])
+    settings = get_settings()
+    assert len(list((settings.media_dir / "gallery").rglob("*.png"))) == 2
+
+    deleted = client.post("/api/v1/gallery/photos/delete", json={"ids": [added[0]["id"], "nope"]})
+    assert deleted.json() == {"deleted": 1}
+    assert client.get(added[0]["url"]).status_code == 404
+    assert client.get(added[1]["url"]).status_code == 200
+    assert not list(settings.thumbnail_dir.glob(f"{added[0]['id']}_*.webp"))
+    assert len(list((settings.media_dir / "gallery").rglob("*.png"))) == 1
+    assert client.post("/api/v1/gallery/photos/delete", json={"ids": []}).status_code == 422
+
+
+def test_delete_album_removes_all_photos_and_files(client):
+    album = make_album(client)
+    added = upload(
+        client, album["id"], ("a.png", png(), "image/png"), ("b.png", png("#fff"), "image/png")
+    ).json()["added"]
+    client.get(added[0]["thumb_url"])
+    assert client.delete(f"/api/v1/gallery/albums/{album['id']}").status_code == 204
+    settings = get_settings()
+    assert not list((settings.media_dir / "gallery").rglob("*.png"))
+    assert not list(settings.thumbnail_dir.glob("*.webp"))
+    assert client.get(added[1]["url"]).status_code == 404
+    assert client.get(f"/api/v1/gallery/albums/{album['id']}/photos").status_code == 404
+
+
+def test_gallery_does_not_touch_portfolio(client):
+    album = make_album(client)
+    upload(client, album["id"], ("a.png", png(), "image/png"))
+    assert client.get("/api/v1/portfolio").json() == []
