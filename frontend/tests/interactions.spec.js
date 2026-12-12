@@ -253,6 +253,7 @@ test("作品集只使用日期不顯示時間", async ({ page }) => {
 test("工作紀錄可以選擇志工、演出、比賽或輸入自訂性質", async ({ page }) => {
   await mockApi(page);
   await page.goto("/#/works");
+  await page.getByRole("button", { name: "＋ 新增工作" }).click();
   await expect(page.getByLabel("年月", { exact: true })).toHaveAttribute("required", "true");
   await expect(page.getByLabel("日（選填）", { exact: true })).not.toHaveAttribute("required");
   await expect(page.getByLabel("收入（TWD，選填）", { exact: true })).not.toHaveAttribute("required");
@@ -324,11 +325,37 @@ test("目標頁面顯示進行中與已達成且不含計時器", async ({ page 
   await expect(page.getByText("計時中", { exact: true })).toHaveCount(0);
 });
 
+test("工作紀錄的新增表單按了才展開，存成功後收起", async ({ page }) => {
+  await mockApi(page, { works: [] });
+  await page.route("**/api/v1/works", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ id: "new", date: "2026-12-01", month: "2026-12", day: 0, name: "新的一筆", type: "工作", income: "0", hours: "0", notes: "" }) });
+  });
+  await page.goto("/#/works");
+  await expect(page.locator("#work-form")).toHaveCount(0);
+  await page.getByRole("button", { name: "＋ 新增工作" }).click();
+  await expect(page.locator("#work-form")).toBeVisible();
+  await page.evaluate(() => { location.hash = "#/todos"; });
+  await expect(page.getByRole("button", { name: "新增待辦" })).toBeVisible();
+  await page.evaluate(() => { location.hash = "#/works"; });
+  await expect(page.locator("#work-form")).toHaveCount(0);
+  await page.getByRole("button", { name: "＋ 新增工作" }).click();
+  await page.getByRole("button", { name: "收起表單" }).click();
+  await expect(page.locator("#work-form")).toHaveCount(0);
+  await page.getByRole("button", { name: "＋ 新增工作" }).click();
+  await page.getByLabel("紀錄名稱").fill("新的一筆");
+  await page.getByRole("button", { name: "新增工作", exact: true }).click();
+  await expect(page.locator(".toast", { hasText: "工作紀錄已新增" })).toBeVisible();
+  await expect(page.locator("#work-form")).toHaveCount(0);
+});
+
 test("工作清單可依年月區間篩選並顯示合計", async ({ page }) => {
   const requests = [];
   await mockApi(page, { works: [{ id: "w1", date: "2025-07-01", month: "2025-07", day: 0, name: "音樂初心後台工作人員_台北親子劇場", type: "工作", income: "1200", hours: "3.5", notes: "" }] });
   page.on("request", (request) => { if (request.url().includes("/api/v1/works")) requests.push(new URL(request.url())); });
   await page.goto("/#/works");
+  await expect(page.getByLabel("從（年月）")).toBeHidden();
+  await page.getByRole("button", { name: "篩選年月 ▾" }).click();
   await page.getByLabel("從（年月）").fill("2025-05");
   await page.getByLabel("從（年月）").dispatchEvent("change");
   await page.getByLabel("到（年月）").fill("2025-07");

@@ -28,6 +28,7 @@ const state = {
   goalEditing: null,
   portfolioEditing: null,
   portfolioFormOpen: false,
+  workFormOpen: false,
   portfolioError: "",
   workFilter: { from: "", to: "", search: "" },
 };
@@ -498,21 +499,31 @@ function workFilterQuery() {
 
 async function renderWorks(outlet) {
   const frame = pageFrame("Works", "工作紀錄", "用穩定 ID 管理每一筆工作，收入與工作時數分開統計。");
-  const layout = el("div", { className: "two-column works-layout" });
   let formCard = el("section");
+  const formSlot = el("div", { className: "page-form-slot" }, [formCard]);
+  const search = field("搜尋", "search", "search", state.workFilter.search, { placeholder: "輸入關鍵字" });
+  const addButton = button("＋ 新增工作", "button primary", () => {
+    state.workFormOpen = !state.workFormOpen;
+    state.workEditing = null;
+    mountForm();
+  });
+  const toolbar = el("div", { className: "toolbar page-toolbar" }, [addButton, search]);
   const listCard = card("工作清單", "可依年月區間篩選，並搜尋名稱、類型與備註。");
   const filters = el("div", { className: "work-filters", role: "search", "aria-label": "工作清單篩選" });
   const fromField = field("從（年月）", "month", "filter_from", state.workFilter.from);
   const toField = field("到（年月）", "month", "filter_to", state.workFilter.to);
-  const search = field("搜尋", "search", "search", state.workFilter.search, { placeholder: "輸入關鍵字" });
-  search.classList.add("work-filter-search");
+  const range = el("div", { className: "work-filter-range", hidden: "" }, [fromField, toField]);
+  const rangeToggle = button("篩選年月 ▾", "button ghost small", () => {
+    range.hidden = !range.hidden;
+    rangeToggle.setAttribute("aria-expanded", String(!range.hidden));
+  });
+  rangeToggle.setAttribute("aria-expanded", "false");
   const presets = el("div", { className: "work-filter-presets" });
   const summary = el("p", { className: "work-summary", "aria-live": "polite" });
-  filters.append(fromField, toField, search, presets);
+  filters.append(presets, range);
   const list = el("div", { className: "table-wrap works-table-wrap" });
   listCard.append(filters, summary, list);
-  layout.append(formCard, listCard);
-  frame.append(layout);
+  frame.append(toolbar, formSlot, listCard);
   outlet.replaceChildren(frame);
   const fromInput = fromField.querySelector("input");
   const toInput = toField.querySelector("input");
@@ -521,7 +532,7 @@ async function renderWorks(outlet) {
   const edit = (item) => { state.workEditing = item; mountForm(); window.scrollTo({ top: 0, behavior: "smooth" }); };
   const remove = (item) => {
     if (!confirm("確定要刪除這筆工作紀錄嗎？")) return;
-    if (state.workEditing?.id === item.id) { state.workEditing = null; mountForm(); }
+    if (state.workEditing?.id === item.id) { state.workEditing = null; state.workFormOpen = false; mountForm(); }
     commit(removeItem("works", item.id), () => api(`/api/v1/works/${item.id}`, { method: "DELETE" }), "工作紀錄已刪除");
   };
   const year = today().slice(0, 4);
@@ -530,6 +541,7 @@ async function renderWorks(outlet) {
     button("今年", "button ghost small", () => applyPreset(`${year}-01`, `${year}-12`)),
     button("去年", "button ghost small", () => applyPreset(`${Number(year) - 1}-01`, `${Number(year) - 1}-12`)),
     button("全部", "button ghost small", () => { searchInput.value = ""; applyPreset("", ""); }),
+    rangeToggle,
   );
   function syncFilter() {
     // 起訖顛倒時自動對調，避免查無資料。
@@ -537,9 +549,13 @@ async function renderWorks(outlet) {
     state.workFilter = { from: fromInput.value, to: toInput.value, search: searchInput.value.trim() };
   }
   function mountForm() {
+    const open = Boolean(state.workEditing) || state.workFormOpen;
+    addButton.textContent = open && !state.workEditing ? "收起表單" : "＋ 新增工作";
+    if (!open) { formCard = mountCard(formCard, el("section", { hidden: "" })); return; }
     const draft = takeDraft("works", state.workEditing);
     const next = card(state.workEditing ? "編輯工作" : "新增工作");
-    const form = workForm(state.workEditing, mountForm, draft?.body || state.workEditing);
+    const cancel = () => { state.workFormOpen = false; mountForm(); };
+    const form = workForm(state.workEditing, cancel, draft?.body || state.workEditing);
     trackDirty(form);
     next.append(form);
     formCard = mountCard(formCard, next);
@@ -548,10 +564,14 @@ async function renderWorks(outlet) {
     const day = getValue(form, '[name="day"]');
     const body = { date: `${month}-01`, month, day: day ? Number(day) : 0, name: getValue(form, '[name="name"]'), type: getValue(form, '[name="type"]'), income: getValue(form, '[name="income"]') || "0", hours: getValue(form, '[name="hours"]') || "0", notes: getValue(form, '[name="notes"]') };
       const editing = state.workEditing;
+      // 送出期間表單留著（清空），存失敗才填得回來；存成功且沒有接著打下一筆就收起。
       state.workEditing = null;
+      state.workFormOpen = true;
       mountForm();
       const preview = { ...body, date: `${month}-${String(body.day || 1).padStart(2, "0")}`, work_minutes: Math.round(Number(body.hours) * 60) };
-      saveRecord({ name: "works", body, preview, editing, message: editing ? "工作紀錄已更新" : "工作紀錄已新增", formId: "work-form", mount: mountForm, restore: (item) => { state.workEditing = item; } });
+      const saved = await saveRecord({ name: "works", body, preview, editing, message: editing ? "工作紀錄已更新" : "工作紀錄已新增", formId: "work-form", mount: mountForm, restore: (item) => { state.workEditing = item; state.workFormOpen = true; } });
+      const current = document.querySelector("#work-form");
+      if (saved && current && !current.dataset.dirty && !state.workEditing) { state.workFormOpen = false; mountForm(); }
     });
   }
   mountForm();
@@ -781,9 +801,9 @@ async function renderPortfolio(outlet) {
     mountForm();
   });
   const summary = el("span", { className: "muted gallery-summary" });
-  const toolbar = el("div", { className: "toolbar portfolio-toolbar" }, [addButton, search, summary]);
+  const toolbar = el("div", { className: "toolbar page-toolbar" }, [addButton, search, summary]);
   let formCard = el("section");
-  const formSlot = el("div", { className: "portfolio-form-slot" }, [formCard]);
+  const formSlot = el("div", { className: "page-form-slot" }, [formCard]);
   const content = el("div");
   frame.append(toolbar, formSlot, content);
   outlet.replaceChildren(frame);
@@ -1113,7 +1133,13 @@ async function renderSettings(outlet) {
   try { await load("/health", showHealth, { isLive: () => healthText.isConnected, onStale: showDown }); } catch (error) { showDown(error); }
 }
 
-window.addEventListener("hashchange", () => { state.route = location.hash.replace(/^#\/?/, "") || "dashboard"; renderShell(); });
+window.addEventListener("hashchange", () => {
+  state.route = location.hash.replace(/^#\/?/, "") || "dashboard";
+  // 換頁後回來先看清單；存失敗留下的草稿仍會讓表單打開。
+  state.workFormOpen = Boolean(drafts.works);
+  state.portfolioFormOpen = Boolean(drafts.portfolio);
+  renderShell();
+});
 renderShell();
 // 目前頁面開始讀取後，在背景讀好其他頁面的資料。
 window.setTimeout(() => prefetch([dashboardKey(), `/api/v1/works?${workFilterQuery()}`, "/api/v1/todos", "/api/v1/goals?status=active", "/api/v1/goals?status=completed", portfolioKey(), ANALYTICS_KEY, "/health"]), 300);
