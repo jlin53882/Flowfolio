@@ -1064,7 +1064,7 @@ function renderPortfolioAlbums(host, key, entry, open) {
     if (!media.length) cover.append(el("span", { className: "gallery-cover-empty", "aria-hidden": "true", text: "▦" }));
     media.slice(0, 6).forEach((photo, index) => cover.append(el("img", { src: (index === 0 ? photo.card_url : photo.thumb_url) || photo.url, alt: "", loading: "lazy", decoding: "async" })));
     if (uploading.has(item.id)) cover.append(el("span", { className: "upload-badge", role: "status", text: "圖片上傳中…" }));
-    node.append(cover, el("strong", { text: item.project }), el("small", { text: `${media.length} 個項目・${dateText(item.date)}` }));
+    node.append(cover, el("strong", { text: item.project }), el("small", { text: `${media.length} 個項目\n${dateText(item.date)}` }));
     if (item.content) node.append(el("span", { className: "portfolio-summary", text: item.content }));
     node.addEventListener("click", () => open(item.id));
     node.disabled = Boolean(item.pending);

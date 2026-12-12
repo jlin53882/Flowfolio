@@ -225,6 +225,7 @@ td.numeric, th.numeric { text-align: right; }
 
 /* 同一列的格子等高，內容靠上排，名稱長短不同時間距才一致；摘要最多兩行。 */
 .portfolio-album { align-content: start; }
+.portfolio-album small { white-space: pre-line; }
 .portfolio-summary { display: -webkit-box; margin: 0 4px; overflow: hidden; color: var(--ink); font-size: 16px; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .portfolio-detail .gallery-crumb h2 { flex: 1 1 200px; }
 .portfolio-meta { margin-bottom: 8px; }
