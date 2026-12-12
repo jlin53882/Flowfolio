@@ -90,7 +90,8 @@ test("待辦完成與刪除失敗時顯示錯誤並保留項目", async ({ page 
 test("作品圖片預覽可以開啟與關閉", async ({ page }) => {
   await mockApi(page);
   await page.goto("/#/portfolio");
-  await page.getByRole("img", { name: "測試作品", exact: true }).click();
+  await page.getByRole("button", { name: /開啟作品「測試作品」/ }).click();
+  await page.getByRole("img", { name: "測試作品.svg", exact: true }).click();
   await expect(page.locator("dialog")).toBeVisible();
   await page.getByRole("button", { name: "關閉", exact: true }).click();
   await expect(page.locator("dialog")).toHaveCount(0);
@@ -109,8 +110,9 @@ const multiPhotoWork = {
 test("作品牆點進去可以瀏覽全部照片", async ({ page }) => {
   await mockApi(page, { portfolio: [multiPhotoWork] });
   await page.goto("/#/portfolio");
-  await expect(page.locator(".media-count")).toHaveText("3 張");
-  await page.getByRole("button", { name: /查看「活動攝影_桃園圖書總館」的 3 張圖片/ }).click();
+  await page.getByRole("button", { name: /開啟作品「活動攝影_桃園圖書總館」，3 個項目/ }).click();
+  await expect(page.locator(".gallery-photo")).toHaveCount(3);
+  await page.getByRole("button", { name: "查看「活動攝影_桃園圖書總館」第 1 張" }).click();
   const dialog = page.locator("dialog");
   await expect(dialog).toBeVisible();
   await expect(dialog.locator(".viewer-counter")).toHaveText("1 / 3");
@@ -128,6 +130,32 @@ test("作品牆點進去可以瀏覽全部照片", async ({ page }) => {
   await expect(page.locator("dialog")).toHaveCount(0);
 });
 
+test("作品相簿內頁可以返回、直接上傳照片與刪除作品", async ({ page }) => {
+  await mockApi(page, { portfolio: [multiPhotoWork] });
+  const uploads = [];
+  await page.route("**/api/v1/portfolio/multi/media", async (route) => {
+    uploads.push(route.request().url());
+    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(multiPhotoWork) });
+  });
+  await page.goto("/#/portfolio");
+  await page.getByRole("button", { name: /開啟作品「活動攝影_桃園圖書總館」/ }).click();
+  await expect(page.locator(".page-header")).toBeHidden();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "⬆ 上傳照片" }).click();
+  await (await chooser).setFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from("x") });
+  await expect.poll(() => uploads.length).toBe(1);
+  await page.getByRole("button", { name: "返回作品集" }).click();
+  await expect(page.locator(".page-header")).toBeVisible();
+  await expect(page.locator(".portfolio-album")).toHaveCount(1);
+  await page.getByRole("button", { name: /開啟作品「活動攝影_桃園圖書總館」/ }).click();
+  const deleted = page.waitForRequest((request) => request.method() === "DELETE" && request.url().endsWith("/api/v1/portfolio/multi"));
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "刪除", exact: true }).click();
+  await deleted;
+  await expect(page.locator(".page-header")).toBeVisible();
+  await expect(page.locator(".toast", { hasText: "作品已刪除" })).toBeVisible();
+});
+
 test("沒有圖片的作品提示可編輯補圖，編輯時可追加圖片", async ({ page }) => {
   const emptyWork = { ...multiPhotoWork, id: "empty", media: [] };
   await mockApi(page, { portfolio: [emptyWork] });
@@ -139,8 +167,9 @@ test("沒有圖片的作品提示可編輯補圖，編輯時可追加圖片", as
     else await route.fallback();
   });
   await page.goto("/#/portfolio");
-  await expect(page.locator(".portfolio-open")).toHaveCount(0);
-  await expect(page.locator(".visual-hint")).toContainText("編輯");
+  await page.getByRole("button", { name: /開啟作品「活動攝影_桃園圖書總館」，0 個項目/ }).click();
+  await expect(page.locator(".gallery-photo")).toHaveCount(0);
+  await expect(page.locator(".empty-state")).toContainText("這件作品還沒有圖片");
   await page.getByRole("button", { name: "編輯", exact: true }).click();
   await expect(page.getByLabel("新增圖片（可多選，目前 0 張）")).toBeVisible();
   await page.getByLabel("新增圖片（可多選，目前 0 張）").setInputFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from("x") });
@@ -159,11 +188,12 @@ test("連點新增只會建立一件作品，送出後畫面立刻更新", async
     await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ id: "new-one", date: "2026-11-22", project: "連點測試", category: "未分類", content: "", media: [] }) });
   });
   await page.goto("/#/portfolio");
+  await page.getByRole("button", { name: "＋ 新增作品" }).click();
   await page.locator('[name="project"]').fill("連點測試");
   const submit = page.getByRole("button", { name: "新增作品", exact: true });
   await submit.click();
   // 伺服器回應前卡片已出現且不能操作，表單清空，再送一次會被必填欄位擋下。
-  await expect(page.locator(".portfolio-card.is-pending")).toContainText("連點測試");
+  await expect(page.locator(".portfolio-album.is-pending")).toContainText("連點測試");
   await expect(page.locator('[name="project"]')).toHaveValue("");
   await page.locator("#portfolio-form").evaluate((form) => form.requestSubmit());
   await expect(page.locator(".toast", { hasText: "作品已儲存" })).toBeVisible();
@@ -175,6 +205,7 @@ test("圖片太大或格式不符時在送出前就提示，不會建立作品",
   const writes = [];
   page.on("request", (request) => { if (request.method() !== "GET" && request.url().includes("/api/v1/portfolio")) writes.push(request.url()); });
   await page.goto("/#/portfolio");
+  await page.getByRole("button", { name: "＋ 新增作品" }).click();
   await page.locator('[name="project"]').fill("大圖作品");
   await page.locator('[name="files"]').setInputFiles({ name: "big.jpg", mimeType: "image/jpeg", buffer: Buffer.alloc(9 * 1024 * 1024) });
   await page.getByRole("button", { name: "新增作品", exact: true }).click();
@@ -198,6 +229,7 @@ test("作品建立後圖片上傳失敗：改為編輯模式保留錯誤，重�
     return route.fulfill({ status: request.method() === "POST" ? 201 : 200, contentType: "application/json", body: JSON.stringify(created) });
   });
   await page.goto("/#/portfolio");
+  await page.getByRole("button", { name: "＋ 新增作品" }).click();
   await page.locator('[name="project"]').fill("半成功");
   await page.locator('[name="files"]').setInputFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from("x") });
   await page.getByRole("button", { name: "新增作品", exact: true }).click();
@@ -212,9 +244,10 @@ test("作品建立後圖片上傳失敗：改為編輯模式保留錯誤，重�
 test("作品集只使用日期不顯示時間", async ({ page }) => {
   await mockApi(page);
   await page.goto("/#/portfolio");
+  await page.getByRole("button", { name: "＋ 新增作品" }).click();
   await expect(page.locator('[name="date"]')).toHaveCount(1);
   await expect(page.locator('[name="time"]')).toHaveCount(0);
-  await expect(page.locator(".portfolio-card .muted")).not.toContainText("12:00");
+  await expect(page.locator(".portfolio-album small")).not.toContainText("12:00");
 });
 
 test("工作紀錄可以選擇志工、演出、比賽或輸入自訂性質", async ({ page }) => {
@@ -344,8 +377,10 @@ test("作品牆與相簿使用縮圖，原圖只在下載時取用", async ({ pa
   const sized = (name) => ({ id: name, original_name: `${name}.svg`, url: svg("111111"), card_url: svg("222222"), view_url: svg("333333"), thumb_url: svg("444444") });
   await mockApi(page, { portfolio: [{ ...multiPhotoWork, media: [sized("甲"), sized("乙")] }] });
   await page.goto("/#/portfolio");
-  await expect(page.locator(".portfolio-visual img")).toHaveAttribute("src", svg("222222"));
-  await page.locator(".portfolio-open").click();
+  await expect(page.locator(".portfolio-album img").first()).toHaveAttribute("src", svg("222222"));
+  await page.locator(".portfolio-album").click();
+  await expect(page.locator(".gallery-photo img").first()).toHaveAttribute("src", svg("444444"));
+  await page.locator(".gallery-photo").first().click();
   await expect(page.locator(".viewer-stage img")).toHaveAttribute("src", svg("333333"));
   await expect(page.locator(".viewer-thumb img").first()).toHaveAttribute("src", svg("444444"));
   await expect(page.getByRole("link", { name: "下載原圖" })).toHaveAttribute("href", svg("111111"));
@@ -443,6 +478,7 @@ test("圖片在背景上傳，期間可切換頁面", async ({ page }) => {
     await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(created) });
   });
   await page.goto("/#/portfolio");
+  await page.getByRole("button", { name: "＋ 新增作品" }).click();
   await page.locator('[name="project"]').fill("背景上傳");
   await page.locator('[name="files"]').setInputFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from("x") });
   await page.getByRole("button", { name: "新增作品", exact: true }).click();

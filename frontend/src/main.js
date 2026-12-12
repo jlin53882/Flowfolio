@@ -27,6 +27,7 @@ const state = {
   workEditing: null,
   goalEditing: null,
   portfolioEditing: null,
+  portfolioFormOpen: false,
   portfolioError: "",
   workFilter: { from: "", to: "", search: "" },
 };
@@ -772,11 +773,27 @@ function checkPhotos(files) {
 
 async function renderPortfolio(outlet) {
   const frame = pageFrame("日常紀錄", "作品集", "作品只存於本機資料目錄；圖片透過 media ID 取用，不暴露磁碟路徑。");
-  const layout = el("div", { className: "two-column portfolio-layout" });
+  const header = frame.querySelector(".page-header");
+  const search = field("搜尋", "search", "search", "", { placeholder: "搜尋名稱、分類或內容" });
+  const addButton = button("＋ 新增作品", "button primary", () => {
+    state.portfolioFormOpen = !state.portfolioFormOpen;
+    state.portfolioEditing = null;
+    mountForm();
+  });
+  const summary = el("span", { className: "muted gallery-summary" });
+  const toolbar = el("div", { className: "toolbar portfolio-toolbar" }, [addButton, search, summary]);
   let formCard = el("section");
-  const listCard = card("作品牆", "支援搜尋、縮圖與圖片預覽。"); const search = field("搜尋", "search", "search", "", { placeholder: "搜尋名稱、分類或內容" }); listCard.querySelector(".c-card-header").append(search); const grid = el("div", { className: "portfolio-grid" }); listCard.append(grid); layout.append(formCard, listCard); frame.append(layout); outlet.replaceChildren(frame);
+  const formSlot = el("div", { className: "portfolio-form-slot" }, [formCard]);
+  const content = el("div");
+  frame.append(toolbar, formSlot, content);
+  outlet.replaceChildren(frame);
+  // 目前打開的作品；null 代表顯示相簿格。
+  let openId = null;
   function mountForm() {
     const editing = state.portfolioEditing;
+    const open = Boolean(editing) || state.portfolioFormOpen;
+    addButton.textContent = open && !editing ? "收起表單" : "＋ 新增作品";
+    if (!open) { formCard = mountCard(formCard, el("section", { hidden: "" })); return; }
     const draft = takeDraft("portfolio", editing);
     const values = draft?.body || editing;
     const next = card(editing ? "編輯作品資訊" : "新增作品");
@@ -790,7 +807,7 @@ async function renderPortfolio(outlet) {
     form.append(fileField);
     const actions = el("div", { className: "form-actions" });
     actions.append(button(editing ? "儲存作品資訊" : "新增作品", "button primary", undefined, "submit"));
-    if (editing) actions.append(button("取消編輯", "button secondary", () => { state.portfolioEditing = null; mountForm(); }));
+    if (editing) actions.append(button("取消編輯", "button secondary", () => { state.portfolioEditing = null; state.portfolioFormOpen = false; mountForm(); }));
     form.append(actions); next.append(form);
     trackDirty(form);
     formCard = mountCard(formCard, next);
@@ -804,7 +821,9 @@ async function renderPortfolio(outlet) {
       showFormError(problem);
       if (problem) return;
       const body = { date: getValue(form, '[name="date"]'), project: getValue(form, '[name="project"]'), category: getValue(form, '[name="category"]') || "未分類", content: getValue(form, '[name="content"]') };
+      // 送出期間表單留著（清空），存失敗才填得回來；存成功再收起。
       state.portfolioEditing = null;
+      state.portfolioFormOpen = true;
       mountForm();
       savePortfolio(editing, body, files);
     });
@@ -813,8 +832,10 @@ async function renderPortfolio(outlet) {
     const change = editing ? updateItem("portfolio", editing.id, body) : addItem("portfolio", pendingItem({ ...body, media: [] }));
     const request = () => api(editing ? `/api/v1/portfolio/${editing.id}` : "/api/v1/portfolio", { method: editing ? "PATCH" : "POST", body });
     const saved = await commit(change, request, files.length ? "作品已儲存，圖片在背景上傳" : "作品已儲存");
-    if (!saved) { restoreDraft("portfolio", { body, files, editing }, "portfolio-form", () => { state.portfolioEditing = editing; mountForm(); }); return; }
+    if (!saved) { restoreDraft("portfolio", { body, files, editing }, "portfolio-form", () => { state.portfolioEditing = editing; state.portfolioFormOpen = true; mountForm(); }); return; }
     if (files.length) uploadPhotos(saved.result, files);
+    const form = document.querySelector("#portfolio-form");
+    if (form && !form.dataset.dirty && !state.portfolioEditing) { state.portfolioFormOpen = false; mountForm(); }
   }
   mountForm();
   const edit = (item) => { state.portfolioEditing = item; mountForm(); window.scrollTo({ top: 0, behavior: "smooth" }); };
@@ -822,14 +843,37 @@ async function renderPortfolio(outlet) {
   const remove = (item) => {
     if (!confirm("確定要刪除這件作品與其圖片嗎？")) return;
     if (state.portfolioEditing?.id === item.id) { state.portfolioEditing = null; mountForm(); }
+    openId = null;
     commit(removeItem("portfolio", item.id), () => api(`/api/v1/portfolio/${item.id}`, { method: "DELETE" }), "作品已刪除");
   };
+  const show = (id) => { openId = id; reload({ local: true }); window.scrollTo({ top: 0 }); };
+  const addPhotos = (item) => {
+    const input = el("input", { type: "file", accept: PHOTO_TYPES.join(","), multiple: "", hidden: "" });
+    input.addEventListener("change", () => {
+      const files = [...input.files];
+      input.remove();
+      const problem = checkPhotos(files);
+      if (problem) toast(problem, "error");
+      else if (files.length) uploadPhotos(item, files);
+    });
+    document.body.append(input);
+    input.click();
+  };
+  function draw(key, entry) {
+    const opened = entry.items.find((item) => item.id === openId);
+    if (!opened) openId = null;
+    header.hidden = Boolean(opened);
+    toolbar.hidden = Boolean(opened);
+    summary.textContent = entry.items.length ? `共 ${entry.total} 件作品` : "";
+    if (opened) renderPortfolioDetail(content, opened, { back: () => show(null), edit, remove, addPhotos });
+    else renderPortfolioAlbums(content, key, entry, show);
+  }
   async function reload({ local = false } = {}) {
     const isLatest = begin();
     const key = portfolioKey(getValue(frame, '[name="search"]'));
     try {
-      await load(key, (entry) => { if (isLatest()) renderPortfolioGrid(grid, key, entry, edit, remove); }, { local, isLive: () => isLatest() && grid.isConnected, onStale: showStale });
-    } catch (error) { if (isLatest()) grid.replaceChildren(emptyState(formatError(error))); }
+      await load(key, (entry) => { if (isLatest()) draw(key, entry); }, { local, isLive: () => isLatest() && content.isConnected, onStale: showStale });
+    } catch (error) { if (isLatest()) content.replaceChildren(emptyState(formatError(error))); }
   }
   onSearchInput(search.querySelector("input"), () => reload());
   reloadPage = reload;
@@ -881,7 +925,7 @@ async function uploadPhotos(work, files) {
     if (form?.dataset.dirty || state.portfolioEditing) { toast(message, "error"); return; }
     state.portfolioEditing = { ...work, media: work.media || [] };
     state.portfolioError = message;
-    if (form) renderShell(); else toast(message, "error");
+    if (state.route === "portfolio") renderShell(); else toast(message, "error");
   } finally {
     progress.close();
     unsaved -= 1;
@@ -908,10 +952,53 @@ function preloadAlbums(works) {
   });
 }
 
-function renderPortfolioGrid(grid, key, entry, edit, remove) {
-  grid.replaceChildren(); if (!entry.items.length) { grid.append(emptyState("還沒有作品")); return; }
+// 作品集和照片庫同一種版面：一件作品一本相簿，封面用前幾張圖拼成。
+function renderPortfolioAlbums(host, key, entry, open) {
+  host.className = "gallery-albums";
+  host.replaceChildren();
+  if (!entry.items.length) { host.className = ""; host.append(emptyState("還沒有作品")); return; }
   whenIdle(() => preloadAlbums(entry.items));
-  renderList(grid, key, entry, (item) => { const cardNode = el("article", { className: "portfolio-card" }); const visual = el("div", { className: "portfolio-visual" }); if (item.media?.length) { const open = el("button", { className: "portfolio-open", type: "button", "aria-label": `查看「${item.project}」的 ${item.media.length} 張圖片` }); open.append(el("img", { src: item.media[0].card_url || item.media[0].url, alt: item.project, loading: "lazy", decoding: "async" })); open.addEventListener("click", () => openImageViewer(item.media, 0, { title: () => item.project })); ["pointerdown", "focus"].forEach((type) => open.addEventListener(type, () => preloadImage(item.media[0].view_url))); visual.append(open); visual.append(el("span", { className: "media-count", text: `${item.media.length} 張` })); } else visual.append(el("span", { className: "visual-placeholder", text: "尚無圖片" }), el("small", { className: "visual-hint", text: "按「編輯」可補上圖片" })); const body = el("div", { className: "portfolio-body" }); body.append(el("div", { className: "c-eyebrow", text: item.category }), el("h3", { text: item.project }), el("p", { text: item.content || "尚未填寫內容" }), el("small", { className: "muted", text: dateText(item.date) })); const actions = el("div", { className: "actions" }); actions.append(button("編輯", "ghost small", () => edit(item)), button("刪除", "danger small", () => remove(item))); if (uploading.has(item.id)) visual.append(el("span", { className: "upload-badge", role: "status", text: "圖片上傳中…" })); body.append(actions); cardNode.append(visual, body); markPending(cardNode, item); return cardNode; });
+  renderList(host, key, entry, (item) => {
+    const media = item.media || [];
+    const node = el("button", { className: "gallery-album portfolio-album", type: "button", "aria-label": `開啟作品「${item.project}」，${media.length} 個項目` });
+    const cover = el("div", { className: `gallery-cover count-${Math.min(media.length, 6)}` });
+    if (!media.length) cover.append(el("span", { className: "gallery-cover-empty", "aria-hidden": "true", text: "▦" }));
+    media.slice(0, 6).forEach((photo, index) => cover.append(el("img", { src: (index === 0 ? photo.card_url : photo.thumb_url) || photo.url, alt: "", loading: "lazy", decoding: "async" })));
+    if (uploading.has(item.id)) cover.append(el("span", { className: "upload-badge", role: "status", text: "圖片上傳中…" }));
+    node.append(cover, el("strong", { text: item.project }), el("small", { text: `${media.length} 個項目・${dateText(item.date)}` }));
+    node.addEventListener("click", () => open(item.id));
+    node.disabled = Boolean(item.pending);
+    return markPending(node, item);
+  });
+}
+
+function renderPortfolioDetail(host, item, { back, edit, remove, addPhotos }) {
+  const media = item.media || [];
+  host.className = "portfolio-detail";
+  const backButton = el("button", { className: "gallery-back", type: "button", "aria-label": "返回作品集", text: "←" });
+  backButton.addEventListener("click", back);
+  const uploadButton = () => {
+    const node = button("⬆ 上傳照片", "button primary", () => addPhotos(item));
+    node.disabled = uploading.has(item.id);
+    return node;
+  };
+  const actions = el("div", { className: "gallery-actions" }, [uploadButton(), button("編輯", "button secondary", () => edit(item)), button("刪除", "button danger", () => remove(item))]);
+  host.replaceChildren(
+    el("div", { className: "gallery-crumb" }, [backButton, el("h2", { text: item.project }), actions]),
+    el("p", { className: "muted portfolio-meta", text: `${dateText(item.date)}・${item.category}・${media.length} 個項目` }),
+    el("p", { className: "portfolio-content", text: item.content || "尚未填寫內容" }),
+  );
+  if (uploading.has(item.id)) host.append(el("p", { className: "muted", role: "status", text: "圖片上傳中…" }));
+  if (!media.length) { host.append(emptyState("這件作品還沒有圖片", uploadButton())); return; }
+  const grid = el("div", { className: "gallery-grid" });
+  media.forEach((photo, index) => {
+    const node = el("button", { className: "gallery-photo portfolio-open", type: "button", "aria-label": `查看「${item.project}」第 ${index + 1} 張` });
+    node.append(el("img", { src: photo.thumb_url || photo.url, alt: photo.original_name, loading: "lazy", decoding: "async" }));
+    node.addEventListener("click", () => openImageViewer(media, index, { title: () => item.project }));
+    node.addEventListener("pointerdown", () => preloadImage(photo.view_url));
+    grid.append(node);
+  });
+  host.append(grid);
 }
 
 // 全螢幕檢視器（作品集與照片庫共用）：黑底、上方返回鈕與標題、下方操作列，
