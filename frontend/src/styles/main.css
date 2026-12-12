@@ -78,10 +78,10 @@ strong, h1, h2, h3 { overflow-wrap: anywhere; }
 .sidebar-nav { flex: 1; overflow-y: auto; display: grid; align-content: start; gap: 5px; padding: 18px; overscroll-behavior: contain; }
 .nav-section-label { color: var(--sidebar-muted); font-size: 12px; letter-spacing: .12em; padding: 12px 13px 4px; opacity: .85; }
 .nav-section-label:first-child { padding-top: 0; }
-.nav-link { display: flex; align-items: center; gap: 12px; min-height: 54px; color: var(--sidebar-text); padding: 12px 13px; border-radius: 11px; font-size: 22px; transition: background var(--motion-normal) ease, color var(--motion-normal) ease; }
+.nav-link { display: flex; align-items: center; gap: 12px; min-height: 50px; color: var(--sidebar-text); padding: 12px 13px; border-radius: 11px; font-size: 18px; transition: background var(--motion-normal) ease, color var(--motion-normal) ease; }
 .nav-link:hover { background: rgba(132, 190, 239, .18); color: white; }
 .nav-link.active { background: var(--sidebar-active); color: #f7fbff; font-weight: 700; box-shadow: 0 7px 18px rgba(1, 8, 20, .28); }
-.nav-icon { width: 26px; text-align: center; font-size: 22px; line-height: 1; }
+.nav-icon { width: 24px; text-align: center; font-size: 18px; line-height: 1; }
 .sidebar-footer { display: flex; align-items: center; gap: 10px; padding: 16px 22px 20px; border-top: 1px solid var(--sidebar-line); }
 .sidebar-footer strong { display: block; color: #e6f0fc; font-size: 14px; }
 .sidebar-footer small { display: flex; align-items: center; gap: 7px; margin-top: 3px; color: var(--sidebar-muted); font-size: 12px; }
