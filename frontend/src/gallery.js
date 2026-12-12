@@ -62,7 +62,7 @@ export async function renderGallery(outlet, h) {
   // ───────────── 相簿格 ─────────────
   async function showAlbums() {
     const id = ++screen;
-    const frame = pageFrame("Photo Library", "照片庫", "獨立於作品集的相簿，照片依拍攝日期整理，只存放在本機資料目錄。");
+    const frame = pageFrame("Photo Library", "日常照片庫", "獨立於作品集的相簿，照片依拍攝日期整理，只存放在本機資料目錄。");
     const summary = el("span", { className: "muted gallery-summary" });
     const toolbar = el("div", { className: "toolbar gallery-toolbar" }, [button("＋ 新增相簿", "button primary", createAlbum), summary]);
     const grid = el("div", { className: "gallery-albums" });

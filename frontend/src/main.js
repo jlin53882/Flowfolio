@@ -11,7 +11,7 @@ const navItems = [
   ["dashboard", "總覽", "⌂", "main"],
   ["works", "工作紀錄", "▣", "main"],
   ["portfolio", "作品集", "▧", "main"],
-  ["gallery", "照片庫", "▦", "main"],
+  ["gallery", "日常照片庫", "▦", "main"],
   ["practice", "目標", "◎", "main"],
   ["todos", "待辦", "✓", "main"],
   ["analytics", "分析", "◒", "manage"],

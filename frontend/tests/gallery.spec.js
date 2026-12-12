@@ -81,8 +81,8 @@ const sample = [
 test("側欄有照片庫，相簿格顯示名稱與張數", async ({ page }) => {
   await mockGallery(page, { photos: sample });
   await page.goto("/#/dashboard");
-  await page.locator(".sidebar-nav").getByRole("link", { name: "照片庫" }).click();
-  await expect(page.locator("#page h1")).toHaveText("照片庫");
+  await page.locator(".sidebar-nav").getByRole("link", { name: "日常照片庫" }).click();
+  await expect(page.locator("#page h1")).toHaveText("日常照片庫");
   const album = page.getByRole("button", { name: /開啟相簿「日常」/ });
   await expect(album).toContainText("3 個項目");
   await expect(album.locator("img")).toHaveCount(3);
