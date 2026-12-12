@@ -229,7 +229,7 @@ td.numeric, th.numeric { text-align: right; }
 .portfolio-date { color: var(--muted); font-size: 12px; }
 
 /* 文字和照片左右切齊。 */
-.portfolio-album .portfolio-dateline + strong { margin: 0; }
+.portfolio-album .portfolio-dateline + strong { margin: 0; color: #1746a2; }
 .portfolio-summary { display: -webkit-box; margin: 0;overflow: hidden; color: var(--ink); font-size: 14px; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .portfolio-detail .gallery-crumb h2 { flex: 1 1 200px; }
 .portfolio-meta { margin-bottom: 8px; }
