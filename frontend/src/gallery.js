@@ -3,7 +3,10 @@
 
 const PAGE_SIZE = 60;
 const MAX_PAGE = 500;
-const UPLOAD_BATCH = 10;
+// 一張一個請求、同時送幾張：經由中繼網路時單一連線的速度有限，多條連線一起送才能用滿上傳頻寬；
+// 單張失敗也不會連累整批重傳。圖片一律以原檔上傳，不在瀏覽器端壓縮或縮小。
+const UPLOAD_PARALLEL = 3;
+const UPLOAD_RETRIES = 2;
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const WEEKDAYS = "日一二三四五六";
@@ -235,26 +238,54 @@ export async function renderGallery(outlet, h) {
       } finally { busy = false; }
     }
 
+    // 連線中斷才重試；伺服器已回應（例如格式不符）的錯誤重試也一樣，直接回報。
+    async function sendOne(file, onProgress) {
+      for (let attempt = 0; ; attempt += 1) {
+        const data = new FormData();
+        data.append("files", file);
+        try {
+          return await upload(`${API}/albums/${album.id}/photos`, data, onProgress);
+        } catch (error) {
+          if (error?.status || attempt >= UPLOAD_RETRIES) throw error;
+          onProgress(0);
+          await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
+        }
+      }
+    }
+
     async function uploadFiles(files) {
       const problem = checkFiles(files);
       if (problem) { toast(problem, "error"); return; }
       const progress = h.uploadProgress(`${album.name}（${files.length} 張）`);
+      const totalBytes = files.reduce((sum, file) => sum + file.size, 0) || 1;
+      const sentBytes = files.map(() => 0);
+      const refresh = () => progress.update(sentBytes.reduce((sum, value) => sum + value, 0) / totalBytes);
       let done = 0;
+      let next = 0;
+      let failure = null;
+      let latest = null;
+      async function worker() {
+        // 有一張失敗就不再開始新的，已經在傳的讓它傳完。
+        while (!failure && next < files.length) {
+          const index = next++;
+          try {
+            const result = await sendOne(files[index], (fraction) => { sentBytes[index] = fraction * files[index].size; refresh(); });
+            sentBytes[index] = files[index].size;
+            done += 1;
+            refresh();
+            if (!latest || result.album.photo_count >= latest.photo_count) latest = result.album;
+          } catch (error) { failure = failure || error; }
+        }
+      }
       await h.track(async () => {
         try {
-          for (let start = 0; start < files.length; start += UPLOAD_BATCH) {
-            const batch = files.slice(start, start + UPLOAD_BATCH);
-            const data = new FormData();
-            batch.forEach((file) => data.append("files", file));
-            const result = await upload(`${API}/albums/${album.id}/photos`, data, (fraction) => progress.update((done + fraction * batch.length) / files.length));
-            done += batch.length;
-            album = { ...album, ...result.album };
+          await Promise.all(Array.from({ length: Math.min(UPLOAD_PARALLEL, files.length) }, worker));
+          if (latest) {
+            album = { ...album, ...latest };
             albumCache = (albumCache || []).map((row) => (row.id === album.id ? album : row));
           }
-          toast(`已上傳 ${done} 張照片`);
-        } catch (error) {
-          const message = done ? `已上傳 ${done} 張，其餘沒有成功：${formatError(error)}` : `照片沒有上傳成功：${formatError(error)}`;
-          toast(message, "error");
+          if (failure) toast(done ? `已上傳 ${done} 張，其餘沒有成功：${formatError(failure)}` : `照片沒有上傳成功：${formatError(failure)}`, "error");
+          else toast(`已上傳 ${done} 張照片`);
         } finally { progress.close(); }
       });
       if (done && isLive(id)) {

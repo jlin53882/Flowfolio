@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import UploadFile
+from fastapi.concurrency import run_in_threadpool
 from PIL import ExifTags, Image
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -174,14 +175,8 @@ def _exif_date(image: Image.Image) -> date | None:
         return None
 
 
-async def read_upload(file: UploadFile) -> tuple[bytes, date | None, str]:
-    """驗證單張上傳圖片，回傳內容、EXIF 拍攝日期與圖片格式（MIME）。"""
-    declared = file.content_type
-    if declared not in ALLOWED_TYPES and declared not in UNLABELED_TYPES:
-        raise DomainError("只接受 JPG、PNG 或 WebP 圖片", 422, "invalid_media_type")
-    data = await file.read()
-    if len(data) > MAX_BYTES:
-        raise DomainError("單張圖片不可超過 8 MB", 422, "media_too_large")
+def _inspect_image(data: bytes, declared: str | None) -> tuple[date | None, str]:
+    """驗證圖片內容，回傳 EXIF 拍攝日期與圖片格式（MIME）；不改動圖片本身。"""
     try:
         with Image.open(io.BytesIO(data)) as image:
             image.verify()
@@ -197,7 +192,33 @@ async def read_upload(file: UploadFile) -> tuple[bytes, date | None, str]:
         raise DomainError("只接受 JPG、PNG 或 WebP 圖片", 422, "invalid_media_type")
     if width > MAX_PIXELS or height > MAX_PIXELS:
         raise DomainError("圖片尺寸不可超過 8000px", 422, "media_dimensions")
+    return taken, mime
+
+
+async def read_upload(file: UploadFile) -> tuple[bytes, date | None, str]:
+    """驗證單張上傳圖片，回傳原始內容、EXIF 拍攝日期與圖片格式（MIME）。
+
+    圖片以原始位元組存檔，不重新編碼、不縮小。解碼驗證放到執行緒池，
+    同時有多張上傳時才不會互相卡住事件迴圈。
+    """
+    declared = file.content_type
+    if declared not in ALLOWED_TYPES and declared not in UNLABELED_TYPES:
+        raise DomainError("只接受 JPG、PNG 或 WebP 圖片", 422, "invalid_media_type")
+    data = await file.read()
+    if len(data) > MAX_BYTES:
+        raise DomainError("單張圖片不可超過 8 MB", 422, "media_too_large")
+    taken, mime = await run_in_threadpool(_inspect_image, data, declared)
     return data, taken, mime
+
+
+def _store_file(destination: Path, data: bytes) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(data)
+
+
+def _commit_photos(db: Session, photos: list[Photo]) -> None:
+    db.add_all(photos)
+    db.commit()
 
 
 async def add_photos(
@@ -215,9 +236,8 @@ async def add_photos(
             photo_id = str(uuid.uuid4())
             storage_key = f"gallery/{album.id}/{photo_id}{ALLOWED_TYPES[mime]}"
             destination = settings.media_dir / storage_key
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(data)
             created.append(destination)
+            await run_in_threadpool(_store_file, destination, data)
             photos.append(
                 Photo(
                     id=photo_id,
@@ -229,8 +249,7 @@ async def add_photos(
                     taken_date=taken or date.today(),
                 )
             )
-        db.add_all(photos)
-        db.commit()
+        await run_in_threadpool(_commit_photos, db, photos)
     except Exception:
         db.rollback()
         for path in created:

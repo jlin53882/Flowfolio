@@ -13,6 +13,11 @@ async function mockGallery(page, { photos = [], albums } = {}) {
     albums: albums || [{ id: "a1", name: "日常", created_at: "2020-01-01T00:00:00" }],
     photos: [...photos],
     uploads: 0,
+    inFlight: 0,
+    maxInFlight: 0,
+    uploadFiles: [],
+    abortNext: 0,
+    rejectName: "",
   };
   const albumRow = (album) => {
     const rows = album.id === "a1" ? state.photos : [];
@@ -37,8 +42,17 @@ async function mockGallery(page, { photos = [], albums } = {}) {
       return json({ items: rows.slice(offset, offset + Number(url.searchParams.get("limit"))), total: rows.length });
     }
     if (listing && request.method() === "POST") {
+      const body = request.postData() || "";
+      const names = [...body.matchAll(/filename="([^"]+)"/g)].map((match) => match[1]);
+      state.uploadFiles.push(names);
+      state.inFlight += 1;
+      state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      state.inFlight -= 1;
+      if (state.abortNext > 0) { state.abortNext -= 1; return route.abort("connectionreset"); }
+      if (state.rejectName && names.includes(state.rejectName)) return json({ error: { message: "圖片內容無法驗證", code: "invalid_media" } }, 422);
       state.uploads += 1;
-      state.photos.unshift(photo(`up-${state.uploads}`, "2020-12-31", "新上傳.png"));
+      state.photos.unshift(photo(`up-${state.uploads}`, "2020-12-31", names[0] || "新上傳.png"));
       return json({ added: [state.photos[0]], album: albumRow(state.albums[0]) }, 201);
     }
     if (path === "/photos/delete") {
@@ -118,6 +132,46 @@ test("上傳照片後立刻出現在相簿裡", async ({ page }) => {
   await expect(page.locator(".gallery-photo")).toHaveCount(4);
   await expect(page.locator(".gallery-day span").first()).toHaveText("2020年12月31日 週四");
   expect(state.uploads).toBe(1);
+});
+
+const pngs = (count, prefix = "批次") => Array.from({ length: count }, (_, index) => ({ name: `${prefix}${index + 1}.png`, mimeType: "image/png", buffer: Buffer.from("png") }));
+
+async function openAlbumAndUpload(page, files) {
+  await page.goto("/#/gallery");
+  await page.getByRole("button", { name: /開啟相簿「日常」/ }).click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "⬆ 上傳照片" }).click();
+  await (await chooser).setFiles(files);
+}
+
+test("多張照片一張一個請求、同時最多 3 條連線上傳", async ({ page }) => {
+  const state = await mockGallery(page, { photos: sample });
+  await openAlbumAndUpload(page, pngs(7));
+  await expect(page.locator(".toast", { hasText: "已上傳 7 張照片" })).toBeVisible();
+  expect(state.uploads).toBe(7);
+  expect(state.uploadFiles.every((names) => names.length === 1)).toBe(true);
+  expect(state.maxInFlight).toBe(3);
+  await expect(page.locator(".gallery-photo")).toHaveCount(10);
+});
+
+test("連線中斷會自動重試，照片不會漏", async ({ page }) => {
+  const state = await mockGallery(page, { photos: sample });
+  state.abortNext = 2;
+  await openAlbumAndUpload(page, pngs(2));
+  await expect(page.locator(".toast", { hasText: "已上傳 2 張照片" })).toBeVisible({ timeout: 15000 });
+  expect(state.uploads).toBe(2);
+  expect(state.uploadFiles.length).toBe(4);
+});
+
+test("有一張被伺服器拒絕就不再開始新的，並說明已上傳幾張", async ({ page }) => {
+  const state = await mockGallery(page, { photos: sample });
+  state.rejectName = "批次4.png";
+  await openAlbumAndUpload(page, pngs(9));
+  await expect(page.locator(".toast.error", { hasText: "圖片內容無法驗證" })).toBeVisible();
+  expect(state.uploads).toBeGreaterThanOrEqual(3);
+  expect(state.uploads).toBeLessThan(8);
+  expect(state.uploadFiles.length).toBeLessThan(9);
+  await expect(page.locator(".gallery-photo")).toHaveCount(3 + state.uploads);
 });
 
 test("格式不符的檔案在送出前就被擋下", async ({ page }) => {

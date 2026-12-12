@@ -240,3 +240,38 @@ def test_unlabeled_non_image_is_still_rejected(client):
     assert response.status_code == 422
     assert upload(client, album["id"], ("n.txt", png(), "text/plain")).status_code == 422
     assert client.get(f"/api/v1/gallery/albums/{album['id']}/photos").json()["total"] == 0
+
+
+def test_stored_original_is_byte_identical_and_not_recompressed(client):
+    """上傳的圖片以原始位元組存檔：不重新編碼、不縮小。"""
+    album = make_album(client)
+    stream = io.BytesIO()
+    Image.effect_noise((600, 400), 60).convert("RGB").save(stream, format="JPEG", quality=95)
+    original = stream.getvalue()
+    added = upload(client, album["id"], ("big.jpg", original, "image/jpeg")).json()["added"][0]
+    assert added["size_bytes"] == len(original)
+    served = client.get(added["url"])
+    assert served.content == original
+    assert Image.open(io.BytesIO(served.content)).size == (600, 400)
+
+
+def test_concurrent_single_file_uploads_all_succeed(client):
+    """前端會一張一個請求、同時送出幾張；同時進來也不能漏或壞。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    album = make_album(client)
+    colors = ["#0f766e", "#aa5500", "#334455", "#884422", "#112233", "#778899"]
+    with ThreadPoolExecutor(3) as pool:
+        responses = list(
+            pool.map(
+                lambda item: upload(
+                    client, album["id"], (f"p{item[0]}.png", png(item[1]), "image/png")
+                ),
+                enumerate(colors),
+            )
+        )
+    assert [response.status_code for response in responses] == [201] * len(colors)
+    listing = client.get(f"/api/v1/gallery/albums/{album['id']}/photos").json()
+    assert listing["total"] == len(colors)
+    media = get_settings().media_dir / "gallery" / album["id"]
+    assert len(list(media.iterdir())) == len(colors)
