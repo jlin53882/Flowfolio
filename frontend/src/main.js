@@ -30,7 +30,10 @@ const state = {
   portfolioFormOpen: false,
   workFormOpen: false,
   portfolioError: "",
-  workFilter: { from: "", to: "", search: "" },
+  workSearch: "",
+  workMode: "year",
+  workPick: null,
+  workOpen: {},
 };
 
 function el(tag, props = {}, children = []) {
@@ -223,12 +226,6 @@ function setValue(container, selector, value) {
 
 function getValue(container, selector) {
   return container.querySelector(selector)?.value?.trim() || "";
-}
-
-function workDateText(item) {
-  if (Number(item.day) === 0 && item.month) return `${item.month.replace("-", "/")}/00`;
-  // 單日紀錄也用 YYYY/MM/DD，和整月的 YYYY/MM/00 對齊，清單才好掃讀。
-  return item.date ? item.date.replaceAll("-", "/") : "未設定";
 }
 
 function monthText(month) {
@@ -487,66 +484,178 @@ function workForm(editing, onCancel, values = editing) {
   return form;
 }
 
-function workFilterQuery() {
-  const { from, to, search } = state.workFilter;
-  const params = new URLSearchParams();
-  if (search) params.set("search", search);
-  // 以「年月」篩選：整月紀錄 (day=0) 的 date 是月初，所以用月初～月底就能同時涵蓋整月與單日紀錄。
-  if (from) params.set("date_from", `${from}-01`);
-  if (to) params.set("date_to", lastDayOfMonth(to));
-  return params.toString();
+const WORKS_KEY = "/api/v1/works";
+const WORK_MODES = [["year", "依年份"], ["type", "依性質"], ["both", "年份＋性質"]];
+const workYear = (item) => String(item.month || item.date || "").slice(0, 4) || "未設定";
+const workKind = (item) => item.type || "工作";
+const workHours = (value) => Number(Number(value || 0).toFixed(2));
+
+function groupBy(items, keyOf) {
+  const groups = new Map();
+  items.forEach((item) => {
+    const key = keyOf(item);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  });
+  return groups;
+}
+
+function workRow(item, actions) {
+  const text = String(item.month || item.date || "");
+  const month = text.slice(5, 7);
+  const day = isWholeMonth(item) ? 0 : Number(item.day ?? String(item.date).slice(8, 10));
+  // 依性質分組時沒有年份標題，日期要帶年份。
+  const full = state.workMode === "type";
+  const date = full ? `${workYear(item)}/${month}${day ? `/${String(day).padStart(2, "0")}` : ""}` : `${Number(month)}月${day ? `${day}日` : ""}`;
+  const meta = el("div", { className: "work-meta" });
+  if (state.workMode === "year") meta.append(el("span", { className: "type-chip", text: workKind(item) }));
+  meta.append(el("span", { text: `${money(item.income)} · ${workHours(item.hours)} 小時` }));
+  const info = el("div", { className: "work-info" }, [el("strong", { text: item.name })]);
+  if (item.notes) info.append(el("small", { className: "table-note", text: item.notes, title: item.notes }));
+  info.append(meta);
+  const menu = el("div", { className: "work-row-menu", hidden: "" }, [
+    button("編輯", "button ghost small", () => actions.edit(item)),
+    button("刪除", "button danger small", () => actions.remove(item)),
+  ]);
+  const more = el("button", { type: "button", className: "work-more", "aria-label": `編輯或刪除：${item.name}`, "aria-expanded": "false", text: "⋯" });
+  more.addEventListener("click", () => {
+    menu.hidden = !menu.hidden;
+    more.setAttribute("aria-expanded", String(!menu.hidden));
+  });
+  const line = el("div", { className: "work-row" }, [el("div", { className: full ? "work-date is-full" : "work-date", text: date }), info, more]);
+  return markPending(el("div", { className: "work-item" }, [line, menu]), item);
+}
+
+// 收著的群組先不建列，打開時才畫，筆數多也不拖慢。
+function workGroup({ id, title, items, open, forced, sub }, fill) {
+  const sum = (name) => items.reduce((total, item) => total + Number(item[name] || 0), 0);
+  const stats = el("small", {}, [el("span", { text: `${items.length} 筆` }), el("span", { text: `${money(sum("income"))} · ${workHours(sum("hours"))} 小時` })]);
+  const summary = el("summary", {}, [el("strong", { text: title }), stats]);
+  const details = el("details", { className: sub ? "work-group is-sub" : "work-group", "data-id": id }, [summary]);
+  details.fill = () => {
+    if (details.dataset.filled) return;
+    details.dataset.filled = "true";
+    fill(details);
+  };
+  if (forced || (state.workOpen[id] ?? open)) { details.open = true; details.fill(); }
+  summary.addEventListener("click", () => {
+    if (!details.open) details.fill();
+    if (!forced) state.workOpen[id] = !details.open;
+  });
+  return details;
+}
+
+// 回傳符合目前分類與搜尋的筆數。
+function renderWorkGroups(host, items, actions) {
+  const term = state.workSearch.toLowerCase();
+  const pick = state.workPick;
+  const picked = pick ? items.filter((item) => (pick.kind === "year" ? workYear(item) : workKind(item)) === pick.value) : items;
+  const shown = term ? picked.filter((item) => [item.name, item.type, item.notes].some((value) => String(value || "").toLowerCase().includes(term))) : picked;
+  if (!shown.length) { host.replaceChildren(emptyState(items.length ? "這個條件下沒有工作紀錄" : "還沒有工作紀錄")); return 0; }
+  const rows = (list) => (details) => details.append(el("div", { className: "work-rows" }, list.map((item) => workRow(item, actions))));
+  const byType = state.workMode === "type";
+  const groups = [...groupBy(shown, byType ? workKind : workYear)];
+  host.replaceChildren(...groups.map(([key, list], index) => {
+    const group = { id: `${state.workMode}:${key}`, title: byType ? key : `${key} 年`, items: list, open: index === 0, forced: Boolean(term) };
+    if (state.workMode !== "both") return workGroup(group, rows(list));
+    return workGroup(group, (details) => details.append(...[...groupBy(list, workKind)].map(([kind, subList]) => (
+      workGroup({ ...group, id: `${group.id}:${kind}`, title: kind, items: subList, sub: true }, rows(subList))
+    ))));
+  }));
+  return shown.length;
+}
+
+// 左側分類抽屜：用 modal dialog，背景、Esc、焦點都由瀏覽器處理。
+function categoryDrawer(getItems, onPick) {
+  const dialog = el("dialog", { className: "category-drawer", "aria-label": "分類" });
+  dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
+  let startX = null;
+  dialog.addEventListener("touchstart", (event) => { startX = event.touches[0].clientX; }, { passive: true });
+  dialog.addEventListener("touchend", (event) => {
+    if (startX !== null && event.changedTouches[0].clientX - startX < -50) dialog.close();
+    startX = null;
+  });
+  const entry = (label, count, pick) => {
+    const current = state.workPick?.kind === pick?.kind && state.workPick?.value === pick?.value;
+    const node = el("button", { type: "button", className: "drawer-item", "aria-current": String(current) }, [el("span", { text: label }), el("small", { text: `${count} 筆` })]);
+    node.addEventListener("click", () => { dialog.close(); onPick(pick); });
+    return node;
+  };
+  const open = () => {
+    const items = getItems();
+    const close = el("button", { type: "button", className: "drawer-close", "aria-label": "關閉分類", text: "✕" });
+    close.addEventListener("click", () => dialog.close());
+    dialog.replaceChildren(el("div", { className: "category-drawer-body" }, [
+      el("header", {}, [el("strong", { text: "分類" }), close]),
+      entry("全部紀錄", items.length, null),
+      el("h2", { text: "年份" }),
+      ...[...groupBy(items, workYear)].map(([year, list]) => entry(`${year} 年`, list.length, { kind: "year", value: year })),
+      el("h2", { text: "性質" }),
+      ...[...groupBy(items, workKind)].map(([kind, list]) => entry(kind, list.length, { kind: "type", value: kind })),
+    ]));
+    dialog.showModal();
+  };
+  return { dialog, open };
 }
 
 async function renderWorks(outlet) {
   const frame = pageFrame("Works", "工作紀錄", "用穩定 ID 管理每一筆工作，收入與工作時數分開統計。");
+  frame.classList.add("works-page");
   let formCard = el("section");
   const formSlot = el("div", { className: "page-form-slot" }, [formCard]);
-  const search = field("搜尋", "search", "search", state.workFilter.search, { placeholder: "輸入關鍵字" });
+  const search = field("搜尋", "search", "search", state.workSearch, { placeholder: "搜尋名稱、備註" });
   const addButton = button("＋ 新增工作", "button primary", () => {
     state.workFormOpen = !state.workFormOpen;
     state.workEditing = null;
     mountForm();
   });
-  const toolbar = el("div", { className: "toolbar page-toolbar" }, [addButton, search]);
-  const listCard = card("工作清單", "可依年月區間篩選，並搜尋名稱、類型與備註。");
-  const filters = el("div", { className: "work-filters", role: "search", "aria-label": "工作清單篩選" });
-  const fromField = field("從（年月）", "month", "filter_from", state.workFilter.from);
-  const toField = field("到（年月）", "month", "filter_to", state.workFilter.to);
-  const range = el("div", { className: "work-filter-range", hidden: "" }, [fromField, toField]);
-  const rangeToggle = button("篩選年月 ▾", "button ghost small", () => {
-    range.hidden = !range.hidden;
-    rangeToggle.setAttribute("aria-expanded", String(!range.hidden));
+  const toolbar = el("div", { className: "toolbar page-toolbar works-toolbar" }, [addButton, search]);
+  const modes = el("div", { className: "work-modes", role: "group", "aria-label": "分類方式" });
+  WORK_MODES.forEach(([mode, label]) => {
+    const node = el("button", { type: "button", className: "work-mode", "aria-pressed": String(state.workMode === mode), text: label });
+    node.addEventListener("click", () => {
+      state.workMode = mode;
+      modes.querySelectorAll("button").forEach((other) => other.setAttribute("aria-pressed", String(other === node)));
+      draw();
+    });
+    modes.append(node);
   });
-  rangeToggle.setAttribute("aria-expanded", "false");
-  const presets = el("div", { className: "work-filter-presets" });
+  let items;
+  const list = el("div", { className: "work-list" });
+  const drawer = categoryDrawer(() => items || [], (pick) => { state.workPick = pick; draw(); });
+  const tool = (label, onClick, aria) => {
+    const node = el("button", { type: "button", className: "work-tool", "aria-label": aria, text: label });
+    node.addEventListener("click", onClick);
+    return node;
+  };
+  // 由外到內處理：外層打開後，內層群組才會建立。
+  const setAll = (open) => {
+    const apply = (nodes) => nodes.forEach((details) => {
+      if (open) details.fill();
+      details.open = open;
+      state.workOpen[details.dataset.id] = open;
+      apply(details.querySelectorAll(":scope > details"));
+    });
+    apply(list.querySelectorAll(":scope > details"));
+  };
   const summary = el("p", { className: "work-summary", "aria-live": "polite" });
-  filters.append(presets, range);
-  const list = el("div", { className: "table-wrap works-table-wrap" });
-  listCard.append(filters, summary, list);
-  frame.append(toolbar, formSlot, listCard);
+  const tools = el("div", { className: "work-tools" }, [tool("分類", drawer.open), tool("展開", () => setAll(true), "全部展開"), tool("收合", () => setAll(false), "全部收合"), summary]);
+  const chip = el("button", { type: "button", className: "work-picked", hidden: "" });
+  chip.addEventListener("click", () => { state.workPick = null; draw(); });
+  frame.append(toolbar, formSlot, modes, tools, chip, list, drawer.dialog);
   outlet.replaceChildren(frame);
-  const fromInput = fromField.querySelector("input");
-  const toInput = toField.querySelector("input");
-  const searchInput = search.querySelector("input");
-  const applyPreset = (from, to) => { fromInput.value = from; toInput.value = to; syncFilter(); reload(); };
   const edit = (item) => { state.workEditing = item; mountForm(); window.scrollTo({ top: 0, behavior: "smooth" }); };
   const remove = (item) => {
     if (!confirm("確定要刪除這筆工作紀錄嗎？")) return;
     if (state.workEditing?.id === item.id) { state.workEditing = null; state.workFormOpen = false; mountForm(); }
     commit(removeItem("works", item.id), () => api(`/api/v1/works/${item.id}`, { method: "DELETE" }), "工作紀錄已刪除");
   };
-  const year = today().slice(0, 4);
-  presets.append(
-    button("本月", "button ghost small", () => applyPreset(monthOf(), monthOf())),
-    button("今年", "button ghost small", () => applyPreset(`${year}-01`, `${year}-12`)),
-    button("去年", "button ghost small", () => applyPreset(`${Number(year) - 1}-01`, `${Number(year) - 1}-12`)),
-    button("全部", "button ghost small", () => { searchInput.value = ""; applyPreset("", ""); }),
-    rangeToggle,
-  );
-  function syncFilter() {
-    // 起訖顛倒時自動對調，避免查無資料。
-    if (fromInput.value && toInput.value && fromInput.value > toInput.value) [fromInput.value, toInput.value] = [toInput.value, fromInput.value];
-    state.workFilter = { from: fromInput.value, to: toInput.value, search: searchInput.value.trim() };
+  function draw() {
+    if (!items) return;
+    summary.textContent = `共 ${renderWorkGroups(list, items, { edit, remove })} 筆`;
+    const pick = state.workPick;
+    chip.hidden = !pick;
+    if (pick) chip.textContent = `只看：${pick.kind === "year" ? `${pick.value} 年` : pick.value} ✕`;
   }
   function mountForm() {
     const open = Boolean(state.workEditing) || state.workFormOpen;
@@ -569,6 +678,8 @@ async function renderWorks(outlet) {
       state.workFormOpen = true;
       mountForm();
       const preview = { ...body, date: `${month}-${String(body.day || 1).padStart(2, "0")}`, work_minutes: Math.round(Number(body.hours) * 60) };
+      // 打開剛存的那一組，不然存進收著的年份會看不到。
+      [`year:${month.slice(0, 4)}`, `type:${body.type}`, `both:${month.slice(0, 4)}`, `both:${month.slice(0, 4)}:${body.type}`].forEach((id) => { state.workOpen[id] = true; });
       const saved = await saveRecord({ name: "works", body, preview, editing, message: editing ? "工作紀錄已更新" : "工作紀錄已新增", formId: "work-form", mount: mountForm, restore: (item) => { state.workEditing = item; state.workFormOpen = true; } });
       const current = document.querySelector("#work-form");
       if (saved && current && !current.dataset.dirty && !state.workEditing) { state.workFormOpen = false; mountForm(); }
@@ -578,49 +689,17 @@ async function renderWorks(outlet) {
   const begin = latestOnly();
   async function reload({ local = false } = {}) {
     const isLatest = begin();
-    const key = `/api/v1/works?${workFilterQuery()}`;
     try {
-      await load(key, (entry) => {
-      if (!isLatest()) return;
-      const { from, to } = state.workFilter;
-      const range = from || to ? `${from ? monthText(from) : "最早"} ～ ${to ? monthText(to) : "最新"}` : "全部期間";
-      summary.textContent = `${range} · 共 ${entry.total} 筆 · 收入 ${money(entry.income)} · ${(entry.work_minutes / 60).toFixed(2)} 小時`;
-      renderWorkTable(list, key, entry, edit, remove);
+      await load(WORKS_KEY, (entry) => {
+        if (!isLatest()) return;
+        items = entry.items;
+        draw();
       }, { local, isLive: () => isLatest() && list.isConnected, onStale: showStale });
     } catch (error) { if (isLatest()) list.replaceChildren(emptyState(formatError(error), button("再試一次", "button secondary", reload))); }
   }
-  [fromInput, toInput].forEach((input) => input.addEventListener("change", () => { syncFilter(); reload(); }));
-  onSearchInput(searchInput, () => { syncFilter(); reload(); });
+  onSearchInput(search.querySelector("input"), () => { state.workSearch = search.querySelector("input").value.trim(); draw(); });
   reloadPage = reload;
   await reload();
-}
-
-function renderWorkTable(container, key, entry, edit, remove) {
-  const filtered = state.workFilter.from || state.workFilter.to || state.workFilter.search;
-  if (!entry.items.length) { container.replaceChildren(emptyState(filtered ? "這個篩選條件下沒有工作紀錄" : "還沒有工作紀錄")); return; }
-  const table = el("table", { className: "work-table" });
-  const head = el("thead", {});
-  head.append(el("tr", {}, ["日期", "工作", "類型", "收入", "時數", "操作"].map((text, index) => el("th", { text, scope: "col", className: ["cell-date", "cell-name", "cell-type", "cell-income numeric", "cell-hours numeric", "cell-actions"][index] }))));
-  table.append(head);
-  const body = el("tbody", {});
-  const createRow = (item) => {
-    const row = el("tr", {});
-    const nameCell = el("td", { className: "cell-name" }, [el("strong", { text: item.name })]);
-    if (item.notes) nameCell.append(el("small", { className: "table-note", text: item.notes, title: item.notes }));
-    row.append(
-      el("td", { className: "cell-date", "data-label": "日期", text: workDateText(item) }),
-      nameCell,
-      el("td", { className: "cell-type" }, [el("span", { className: "type-chip", text: item.type })]),
-      el("td", { className: "cell-income numeric", "data-label": "收入", text: money(item.income) }),
-      el("td", { className: "cell-hours numeric", "data-label": "時數", text: `${Number(item.hours || 0).toFixed(2)} h` }),
-    );
-    const actions = el("td", { className: "actions cell-actions" });
-    actions.append(button("編輯", "button ghost small", () => edit(item)), button("刪除", "button danger small", () => remove(item)));
-    row.append(actions);
-    return markPending(row, item);
-  };
-  table.append(body); container.replaceChildren(table);
-  renderList(body, key, entry, createRow, container);
 }
 
 function todoForm(editing, onCancel, values = editing) {
@@ -1142,4 +1221,4 @@ window.addEventListener("hashchange", () => {
 });
 renderShell();
 // 目前頁面開始讀取後，在背景讀好其他頁面的資料。
-window.setTimeout(() => prefetch([dashboardKey(), `/api/v1/works?${workFilterQuery()}`, "/api/v1/todos", "/api/v1/goals?status=active", "/api/v1/goals?status=completed", portfolioKey(), ANALYTICS_KEY, "/health"]), 300);
+window.setTimeout(() => prefetch([dashboardKey(), WORKS_KEY, "/api/v1/todos", "/api/v1/goals?status=active", "/api/v1/goals?status=completed", portfolioKey(), ANALYTICS_KEY, "/health"]), 300);

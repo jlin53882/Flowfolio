@@ -275,6 +275,7 @@ test("編輯整月工作紀錄可以保留 0 日並正常送出", async ({ page 
     if (request.method() === "PATCH" && request.url().includes("/api/v1/works/work-month")) requests.push(request);
   });
   await page.goto("/#/works");
+  await page.getByRole("button", { name: "編輯或刪除：整月志工服務" }).click();
   await page.getByRole("button", { name: "編輯", exact: true }).click();
   const day = page.getByLabel("日（選填）", { exact: true });
   await expect(day).toHaveValue("0");
@@ -349,36 +350,80 @@ test("工作紀錄的新增表單按了才展開，存成功後收起", async ({
   await expect(page.locator("#work-form")).toHaveCount(0);
 });
 
-test("工作清單可依年月區間篩選並顯示合計", async ({ page }) => {
-  const requests = [];
-  await mockApi(page, { works: [{ id: "w1", date: "2025-07-01", month: "2025-07", day: 0, name: "音樂初心後台工作人員_台北親子劇場", type: "工作", income: "1200", hours: "3.5", notes: "" }] });
-  page.on("request", (request) => { if (request.url().includes("/api/v1/works")) requests.push(new URL(request.url())); });
+const groupedWorks = [
+  { id: "g1", date: "2025-07-01", month: "2025-07", day: 0, name: "音樂初心後台", type: "工作", income: "1200", hours: "3.5", notes: "" },
+  { id: "g2", date: "2025-03-08", month: "2025-03", day: 8, name: "路跑衣保組", type: "志工", income: "500", hours: "5", notes: "集合地點在大門" },
+  { id: "g3", date: "2024-11-01", month: "2024-11", day: 0, name: "會考跑校", type: "志工", income: "0", hours: "2", notes: "" },
+];
+
+test("工作紀錄可依年份、性質收合分類，搜尋會展開符合的組", async ({ page }) => {
+  await mockApi(page, { works: groupedWorks });
   await page.goto("/#/works");
-  await expect(page.getByLabel("從（年月）")).toBeHidden();
-  await page.getByRole("button", { name: "篩選年月 ▾" }).click();
-  await page.getByLabel("從（年月）").fill("2025-05");
-  await page.getByLabel("從（年月）").dispatchEvent("change");
-  await page.getByLabel("到（年月）").fill("2025-07");
-  await page.getByLabel("到（年月）").dispatchEvent("change");
-  await expect.poll(() => requests.at(-1)?.searchParams.get("date_to")).toBe("2025-07-31");
-  expect(requests.at(-1).searchParams.get("date_from")).toBe("2025-05-01");
-  await expect(page.locator(".work-summary")).toContainText("共 1 筆");
-  await expect(page.locator(".work-summary")).toContainText("NT$ 1,200");
-  await page.getByRole("button", { name: "全部", exact: true }).click();
-  await expect.poll(() => requests.at(-1)?.searchParams.has("date_from")).toBe(false);
+  const groups = page.locator(".work-list > details");
+  await expect(page.locator(".work-summary")).toHaveText("共 3 筆");
+  await expect(groups.locator("> summary strong")).toHaveText(["2025 年", "2024 年"]);
+  await expect(groups.first().locator("> summary small")).toContainText("2 筆NT$ 1,700 · 8.5 小時");
+  // 只有最新一組打開，收著的組不建列。
+  await expect(page.locator(".work-item")).toHaveCount(2);
+  await expect(page.locator(".work-item").nth(1)).toContainText("集合地點在大門");
+  await groups.nth(1).locator("> summary").click();
+  await expect(page.locator(".work-item")).toHaveCount(3);
+  await page.getByRole("button", { name: "全部收合" }).click();
+  await expect(page.locator(".work-list details[open]")).toHaveCount(0);
+  await page.getByRole("button", { name: "年份＋性質" }).click();
+  await page.getByRole("button", { name: "全部展開" }).click();
+  await expect(page.locator(".work-group.is-sub[open]")).toHaveCount(3);
+  await page.getByRole("button", { name: "依性質" }).click();
+  await expect(groups.locator("> summary strong")).toHaveText(["工作", "志工"]);
+  await page.getByRole("searchbox", { name: "搜尋" }).fill("大門");
+  await expect(page.locator(".work-summary")).toHaveText("共 1 筆");
+  await expect(page.locator(".work-item")).toContainText("2025/03/08");
 });
 
-test("手機版工作清單改為卡片且完整顯示類型與操作", async ({ page }) => {
+test("分類抽屜從左側打開，選分類後只看那一類，可取消", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockApi(page, { works: groupedWorks });
+  await page.goto("/#/works");
+  const drawer = page.getByRole("dialog", { name: "分類" });
+  const openButton = page.getByRole("button", { name: "分類", exact: true });
+  await openButton.click();
+  await expect(drawer).toBeVisible();
+  await expect.poll(async () => (await drawer.boundingBox()).x).toBe(0);
+  expect((await drawer.boundingBox()).height).toBe(844);
+  await page.mouse.click(370, 400);
+  await expect(drawer).toBeHidden();
+  await openButton.click();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await openButton.click();
+  await drawer.getByRole("button", { name: "志工 2 筆" }).click();
+  await expect(drawer).toBeHidden();
+  await expect(page.locator(".work-summary")).toHaveText("共 2 筆");
+  await page.getByRole("button", { name: "只看：志工 ✕" }).click();
+  await expect(page.locator(".work-summary")).toHaveText("共 3 筆");
+});
+
+test("手機版工作列完整顯示類型，⋯ 打開編輯刪除且不貼線", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockApi(page, { works: [{ id: "w1", date: "2025-05-01", month: "2025-05", day: 0, name: "享管弦事音樂會後台工作人員_國家音樂廳B1", type: "工作", income: "0", hours: "0", notes: "" }] });
   await page.goto("/#/works");
-  const row = page.locator(".work-table tbody tr").first();
-  await expect(row).toHaveCSS("display", "grid");
+  const row = page.locator(".work-item").first();
   await expect(row.locator(".type-chip")).toHaveText("工作");
-  const chipBox = await row.locator(".type-chip").boundingBox();
-  expect(chipBox.height).toBeLessThan(30);
-  const deleteBox = await row.getByRole("button", { name: "刪除" }).boundingBox();
+  expect((await row.locator(".type-chip").boundingBox()).height).toBeLessThan(30);
+  const remove = row.getByRole("button", { name: "刪除", exact: true });
+  await expect(remove).toBeHidden();
+  await row.getByRole("button", { name: /^編輯或刪除/ }).click();
+  const deleteBox = await remove.boundingBox();
+  const lineBox = await row.locator(".work-row").boundingBox();
   expect(deleteBox.x + deleteBox.width).toBeLessThanOrEqual(390);
+  expect(deleteBox.y - (lineBox.y + lineBox.height)).toBeGreaterThanOrEqual(10);
+});
+
+test("總覽的整月工作紀錄顯示年月", async ({ page }) => {
+  await mockApi(page, { emptyDaily: true });
+  await page.route("**/api/v1/dashboard?**", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ income: 0, work_minutes: 0, active_goals: 0, completion_rate: 0, date: "2026-11-22", recent: [], daily: [{ kind: "work", id: "d", title: "整月紀錄", date: "2023-03-01", month: "2023-03", day: 0, type: "志工", income: "0", hours: "0" }] }) }));
+  await page.goto("/#/dashboard");
+  await expect(page.locator(".list-row").first()).toContainText("2023年3月");
 });
 
 test("總覽切換月份會把查看日期移到該月，切換日期會同步統計月份", async ({ page }) => {
@@ -415,43 +460,57 @@ test("作品牆與相簿使用縮圖，原圖只在下載時取用", async ({ pa
 
 const manyWorks = Array.from({ length: 100 }, (_, index) => ({ id: `w${index}`, date: "2026-11-01", month: "2026-11", day: 1, name: `工作 ${index}`, type: "接案", income: "1", hours: "1", work_minutes: 60, notes: "" }));
 
-test("長清單分頁載入，可載入全部；編輯不重新下載清單", async ({ page }) => {
+test("工作紀錄一次讀完全部，合計完整；編輯不重新下載清單", async ({ page }) => {
   await mockApi(page, { works: manyWorks });
   let listRequests = 0;
   page.on("request", (request) => { if (request.method() === "GET" && request.url().includes("/api/v1/works")) listRequests += 1; });
   await page.goto("/#/works");
-  await expect(page.locator(".work-summary")).toContainText("共 100 筆");
-  const rows = page.locator(".work-table tbody tr");
+  await expect(page.locator(".work-summary")).toHaveText("共 100 筆");
+  await expect(page.locator(".work-item")).toHaveCount(100);
+  const first = page.locator(".work-item").first();
+  await first.getByRole("button", { name: /^編輯或刪除/ }).click();
+  await first.getByRole("button", { name: "編輯", exact: true }).click();
+  await expect(page.getByRole("button", { name: "取消編輯" })).toBeVisible();
+  await page.getByRole("button", { name: "取消編輯" }).click();
+  await expect(page.getByRole("button", { name: "取消編輯" })).toHaveCount(0);
+  expect(listRequests).toBe(1);
+});
+
+test("長清單分頁載入，可載入全部", async ({ page }) => {
+  await mockApi(page);
+  const todos = Array.from({ length: 100 }, (_, index) => ({ id: `t${index}`, date: "2026-11-01", time: null, title: `待辦 ${index}`, location: "", completed: false }));
+  await page.route(/\/api\/v1\/todos\?/, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(paged(new URL(route.request().url()), todos)) }));
+  let listRequests = 0;
+  page.on("request", (request) => { if (request.method() === "GET" && request.url().includes("/api/v1/todos")) listRequests += 1; });
+  await page.goto("/#/todos");
+  const rows = page.locator("#page .list-row");
   await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(40);
   await expect.poll(async () => {
     if (await page.locator(".load-more").count()) await page.locator(".load-more").scrollIntoViewIfNeeded().catch(() => {});
     return rows.count();
   }).toBe(100);
-  await rows.first().getByRole("button", { name: "編輯" }).click();
-  await expect(page.getByRole("button", { name: "取消編輯" })).toBeVisible();
-  await page.getByRole("button", { name: "取消編輯" }).click();
-  await expect(page.getByRole("button", { name: "取消編輯" })).toHaveCount(0);
-  // 40 + 40 + 20 三頁；編輯與取消沒有再發出請求。
+  // 40 + 40 + 20 三頁。
   expect(listRequests).toBe(3);
 });
 
 test("搜尋立即查詢、組字中不查，較慢的舊結果不會蓋掉新結果", async ({ page }) => {
   await mockApi(page);
   const searches = [];
-  await page.route("**/api/v1/works?**", async (route) => {
+  await page.route("**/api/v1/portfolio?**", async (route) => {
     const term = new URL(route.request().url()).searchParams.get("search") || "";
     searches.push(term);
     if (term === "舊") await new Promise((resolve) => setTimeout(resolve, 600));
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(paged(new URL(route.request().url()), term ? [{ ...manyWorks[0], name: `結果-${term}` }] : [])) });
+    const rows = term ? [{ id: term, date: "2026-11-01", project: `結果-${term}`, category: "測試", content: "", media: [] }] : [];
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(paged(new URL(route.request().url()), rows)) });
   });
-  await page.goto("/#/works");
+  await page.goto("/#/portfolio");
   const input = page.locator('[name="search"]');
   await input.evaluate((node) => { node.value = "ㄒ"; node.dispatchEvent(new InputEvent("input", { isComposing: true })); });
   await input.fill("舊");
   await input.fill("新");
-  await expect(page.locator(".work-table")).toContainText("結果-新");
+  await expect(page.locator(".portfolio-album")).toContainText("結果-新");
   await page.waitForTimeout(800);
-  await expect(page.locator(".work-table")).toContainText("結果-新");
+  await expect(page.locator(".portfolio-album")).toContainText("結果-新");
   expect(searches).toEqual(["", "舊", "新"]);
 });
 
@@ -486,8 +545,11 @@ test("刪除工作立刻更新清單與合計，失敗時還原", async ({ page 
   page.on("dialog", (dialog) => dialog.accept());
   await page.goto("/#/works");
   await expect(page.locator(".work-summary")).toContainText("共 3 筆");
-  await page.locator(".work-table tbody tr").first().getByRole("button", { name: "刪除" }).click();
-  await expect(page.locator(".work-summary")).toContainText("共 2 筆 · 收入 NT$ 2 · 2.00 小時");
+  const first = page.locator(".work-item").first();
+  await first.getByRole("button", { name: /^編輯或刪除/ }).click();
+  await first.getByRole("button", { name: "刪除", exact: true }).click();
+  await expect(page.locator(".work-summary")).toContainText("共 2 筆");
+  await expect(page.locator(".work-list > details > summary small")).toContainText("2 筆NT$ 2 · 2 小時");
   release();
   await expect(page.locator(".work-summary")).toContainText("共 3 筆");
 });

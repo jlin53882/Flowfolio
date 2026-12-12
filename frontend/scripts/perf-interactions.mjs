@@ -35,7 +35,8 @@ const range = (count, make) => Array.from({ length: count }, (_, index) => make(
 
 function seed() {
   db = {
-    works: range(49, (i) => ({ id: `w${i}`, date: `2026-${String(12 - (i % 12)).padStart(2, "0")}-01`, month: `2026-${String(12 - (i % 12)).padStart(2, "0")}`, day: 0, name: `活動後台工作人員_${i}`, type: "工作", income: "1200", hours: "3.5", notes: "" })),
+    // 四個年份、兩種性質，依日期新到舊（和後端排序一致）。
+    works: range(49, (i) => { const month = `${2025 - Math.floor(i / 13)}-${String(12 - (i % 13 % 12)).padStart(2, "0")}`; return { id: `w${i}`, date: `${month}-01`, month, day: 0, name: `活動後台工作人員_${i}`, type: i % 2 ? "志工" : "工作", income: "1200", hours: "3.5", notes: "" }; }).sort((a, b) => b.date.localeCompare(a.date)),
     todos: range(30, (i) => ({ id: `t${i}`, date: now, time: null, title: `待辦事項 ${i}`, location: "", completed: false })),
     goals: range(10, (i) => ({ id: `g${i}`, title: `目標 ${i}`, category: "學習", description: "每週完成閱讀進度", target_value: "1", due_date: "2026-12-31", status: i < 6 ? "active" : "completed", progress_percent: i < 6 ? 30 : 100, completed_at: i < 6 ? null : `${now}T10:00:00`, progress_logs: [] })),
     portfolio: range(4, (i) => ({ id: `p${i}`, date: `2026-0${9 - i}-01`, project: `作品 ${i}`, category: "活動攝影", content: "多張照片", media: range(32, (j) => media(`p${i}m${j}`)) })),
@@ -214,7 +215,7 @@ async function scenario(page, viewport, origin) {
     await measure(name, click(page.locator(`.nav-link[aria-label="${label}"]`)), `$('.topbar-title strong').textContent === ${JSON.stringify(label)} && ${ready}`, `$('.topbar-title strong').textContent === ${JSON.stringify(label)}`);
   };
   const pages = [
-    ["工作紀錄", "$('.work-table tbody tr')"], ["作品集", "$('.portfolio-album')"], ["日常照片庫", "$('.gallery-album')"], ["目標", "$('.goal-card')"],
+    ["工作紀錄", "$('.work-item')"], ["作品集", "$('.portfolio-album')"], ["日常照片庫", "$('.gallery-album')"], ["目標", "$('.goal-card')"],
     ["待辦", "$('#page .list-row')"], ["分析", "$('.bar-group')"], ["設定", "$('.health-ok')"], ["總覽", "$('.stat-card')"],
   ];
   for (const [label, ready] of pages) await goto(label, `切換頁面：${label}（第一次）`, ready);
@@ -225,17 +226,48 @@ async function scenario(page, viewport, origin) {
   await measure("總覽：按「今天」", click(button("今天")), has(".list-row", now), has(".loading", "讀取") + " || " + has(".list-row", now));
 
   // 工作紀錄
-  await goto("工作紀錄", "切換頁面：工作紀錄（再次）", "$('.work-table tbody tr')");
+  await goto("工作紀錄", "切換頁面：工作紀錄（再次）", "$('.work-item')");
+  const summaryIs = (count) => `$('.work-summary').textContent === '共 ${count} 筆'`;
+  const modeIs = (label) => `$('.work-mode[aria-pressed="true"]').textContent === '${label}' && $('.work-item')`;
+  await measure("工作：依性質", click(button("依性質")), modeIs("依性質"));
+  await measure("工作：年份＋性質", click(button("年份＋性質")), modeIs("年份＋性質"));
+  await measure("工作：依年份", click(button("依年份")), modeIs("依年份"));
+  await measure("工作：打開一個年份", click(page.locator(".work-list > details > summary").nth(1)), "$$('.work-list > details')[1].open && $$('.work-list > details')[1].querySelector('.work-item')");
+  await measure("工作：全部展開", click(button("全部展開")), "$$('.work-item').length === 49");
+  await measure("工作：全部收合", click(button("全部收合")), "!$('.work-list details[open]')");
+
+  const drawerOpen = "$('.category-drawer[open]') && $('.category-drawer').getBoundingClientRect().left > -1";
+  const drawerClosed = "!$('.category-drawer[open]')";
+  const reopen = async () => { await button("分類").click(); await page.waitForTimeout(300); };
+  await measure("分類抽屜：開啟", click(button("分類")), drawerOpen, "$('.category-drawer[open]')");
+  await measure("分類抽屜：按 ✕ 關閉", click(button("關閉分類")), drawerClosed);
+  await reopen();
+  await measure("分類抽屜：按背景關閉", () => page.mouse.click(viewport.width - 10, 400), drawerClosed);
+  await reopen();
+  await measure("分類抽屜：Esc 關閉", () => page.keyboard.press("Escape"), drawerClosed);
+  await reopen();
+  await measure("分類抽屜：選性質", click(page.locator(".drawer-item", { hasText: "志工" })), `${drawerClosed} && !$('.work-picked').hidden && ${summaryIs(24)}`);
+  await measure("工作：取消分類", click(page.locator(".work-picked")), `$('.work-picked').hidden && ${summaryIs(49)}`);
+  await measure("工作：搜尋", fill('.works-toolbar [name="search"]', "工作人員_7"), summaryIs(1));
+  await measure("工作：清除搜尋", fill('.works-toolbar [name="search"]', ""), summaryIs(49));
+
+  await measure("工作：展開新增表單", click(button("＋ 新增工作")), "$('#work-form')");
+  await measure("工作：收起表單", click(button("收起表單")), "!$('#work-form')");
+  await button("＋ 新增工作").click();
   await page.locator('[name="name"]').fill("效能新增工作");
-  await measure("工作：新增", click(button("新增工作")), has(".work-table td", "效能新增工作"));
-  await measure("工作：按「編輯」", click(page.locator(".work-table").getByRole("button", { name: "編輯" }).first()), "$$('#work-form button').some((b) => b.textContent === '儲存修改')");
-  await measure("工作：取消編輯", click(button("取消編輯")), "!$$('#work-form button').some((b) => b.textContent === '取消編輯')");
-  await page.locator(".work-table").getByRole("button", { name: "編輯" }).first().click();
+  await measure("工作：新增", click(button("新增工作")), has(".work-info strong", "效能新增工作"));
+  const row = page.locator(".work-item:visible").first();
+  const more = row.getByRole("button", { name: /^編輯或刪除/ });
+  await measure("工作：打開 ⋯ 選單", click(more), "$('.work-row-menu:not([hidden])')");
+  await measure("工作：按「編輯」", click(row.getByRole("button", { name: "編輯", exact: true })), "$$('#work-form button').some((b) => b.textContent === '儲存修改')");
+  await measure("工作：取消編輯", click(button("取消編輯")), "!$('#work-form')");
+  if (await row.getByRole("button", { name: "編輯", exact: true }).isHidden()) await more.click();
+  await row.getByRole("button", { name: "編輯", exact: true }).click();
   await page.locator('#work-form [name="name"]').fill("效能修改工作");
-  await measure("工作：儲存修改", click(button("儲存修改")), has(".work-table td", "效能修改工作"));
-  await measure("工作：刪除", click(page.locator(".work-table tr", { hasText: "效能修改工作" }).getByRole("button", { name: "刪除" })), `!${has(".work-table td", "效能修改工作")}`);
-  await measure("工作：搜尋", fill('.work-filters [name="search"]', "工作人員_7"), has(".work-summary", "共 1 筆"));
-  await measure("工作：按「全部」", click(button("全部")), "!$('.work-summary').textContent.includes('共 1 筆')");
+  await measure("工作：儲存修改", click(button("儲存修改")), has(".work-info strong", "效能修改工作"));
+  const edited = page.locator(".work-item", { hasText: "效能修改工作" });
+  await edited.getByRole("button", { name: /^編輯或刪除/ }).click();
+  await measure("工作：刪除", click(edited.getByRole("button", { name: "刪除", exact: true })), `!${has(".work-info strong", "效能修改工作")}`);
 
   // 待辦
   await goto("待辦", "切換頁面：待辦（再次）", "$('#page .list-row')");
@@ -272,8 +304,8 @@ async function scenario(page, viewport, origin) {
   const workPicker = await workChooser;
   await measure("作品集：上傳 1 張", () => workPicker.setFiles({ name: "p.jpg", mimeType: "image/jpeg", buffer: images["/mock-img/view.jpg"] }), "$$('.gallery-photo').length === 33", "$('.upload-progress') || $('.portfolio-detail [role=\"status\"]')");
   await measure("作品集：返回相簿格", click(button("返回作品集")), "$$('.portfolio-album').length === 4");
-  await measure("作品集：搜尋", fill('.portfolio-toolbar [name="search"]', "作品 2"), "$$('.portfolio-album').length === 1");
-  await page.locator('.portfolio-toolbar [name="search"]').fill("");
+  await measure("作品集：搜尋", fill('.page-toolbar [name="search"]', "作品 2"), "$$('.portfolio-album').length === 1");
+  await page.locator('.page-toolbar [name="search"]').fill("");
   await settle();
   await measure("作品集：展開新增表單", click(button("＋ 新增作品")), "$('#portfolio-form')");
   await measure("作品集：收起表單", click(button("收起表單")), "!$('#portfolio-form')");

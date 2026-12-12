@@ -15,6 +15,9 @@ function pagePath(key, offset, limit) {
   return `${key}${key.includes("?") ? "&" : "?"}limit=${limit}&offset=${offset}`;
 }
 
+// 工作紀錄分類要算每一組的合計，一次讀完；其他清單分頁載入。
+const pageSize = (key) => (key.startsWith("/api/v1/works") ? 10000 : PAGE_SIZE);
+
 const loadedCount = (key) => cache.get(key)?.items?.length ?? 0;
 
 function view(key) {
@@ -28,7 +31,7 @@ async function refresh(key) {
   inflight.add(key);
   try {
     for (;;) {
-      const limit = Math.max(PAGE_SIZE, loadedCount(key));
+      const limit = Math.max(pageSize(key), loadedCount(key));
       const started = generation;
       const data = await api(isList ? pagePath(key, 0, limit) : key);
       // 讀取期間有寫入完成時，這份回應可能是舊的，重讀。
