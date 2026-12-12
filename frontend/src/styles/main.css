@@ -194,8 +194,8 @@ td.numeric, th.numeric { text-align: right; }
 .work-date { flex: 0 0 52px; padding-top: 2px; color: var(--muted); font-size: 14px; }
 .work-date.is-full { flex-basis: 80px; }
 .work-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.work-info strong { display: block; font-size: 16px; line-height: 1.45; }
-.work-abstract { display: -webkit-box; margin-top: 2px; overflow: hidden; color: var(--ink); font-size: 14px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.work-info strong { display: block; color: #1746a2; font-size: 18px; line-height: 1.45; -webkit-text-stroke: .3px currentColor; }
+.work-abstract { display: -webkit-box; margin-top: 2px; overflow: hidden; color: var(--muted); font-size: 14px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .type-chip { display: inline-block; padding: 3px 9px; border-radius: 99px; background: rgba(60, 141, 187, .14); color: #245c7e; font-size: 12px; }
 .work-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 3px; color: var(--muted); font-size: 12px; }
 .work-more { width: 40px; height: 40px; margin: -6px -8px 0 0; padding: 0; border: 0; background: none; color: var(--muted); font-size: 20px; cursor: pointer; }
