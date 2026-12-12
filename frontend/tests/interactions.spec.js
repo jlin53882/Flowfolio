@@ -450,6 +450,7 @@ test("作品牆與相簿使用縮圖，原圖只在下載時取用", async ({ pa
   await mockApi(page, { portfolio: [{ ...multiPhotoWork, media: [sized("甲"), sized("乙")] }] });
   await page.goto("/#/portfolio");
   await expect(page.locator(".portfolio-album img").first()).toHaveAttribute("src", svg("222222"));
+  await expect(page.locator(".portfolio-album .portfolio-summary")).toHaveText(multiPhotoWork.content);
   await page.locator(".portfolio-album").click();
   await expect(page.locator(".gallery-photo img").first()).toHaveAttribute("src", svg("444444"));
   await page.locator(".gallery-photo").first().click();
