@@ -476,7 +476,7 @@ function workForm(editing, onCancel, values = editing) {
   const typeOptions = el("datalist", { id: "work-type-options" });
   ["工作", "志工", "演出", "比賽", "學習", "會議", "其他"].forEach((value) => typeOptions.append(el("option", { value })));
   typeField.append(typeOptions);
-  form.append(field("年月", "month", "month", editingMonth, { required: true }), field("日（選填）", "number", "day", editingDay, { min: 0, max: 31, step: 1, placeholder: "留空或輸入 0 表示整月" }), field("紀錄名稱", "text", "name", values?.name || "", { required: true, placeholder: "例如：品牌視覺整理、社區服務、校際演出" }), typeField, field("收入（TWD，選填）", "number", "income", values?.income || "0", { min: 0, step: 1 }), field("投入時數（選填）", "number", "hours", values?.hours || "0", { min: 0, step: 0.25 }), field("備註", "textarea", "notes", values?.notes || "", { rows: 3 }));
+  form.append(field("年月", "month", "month", editingMonth, { required: true }), field("日（選填）", "number", "day", editingDay, { min: 0, max: 31, step: 1, placeholder: "留空或輸入 0 表示整月" }), field("紀錄名稱", "text", "name", values?.name || "", { required: true, placeholder: "例如：品牌視覺整理、社區服務、校際演出" }), typeField, field("收入（TWD，選填）", "number", "income", values?.income || "0", { min: 0, step: 1 }), field("投入時數（選填）", "number", "hours", values?.hours || "0", { min: 0, step: 0.25 }), field("內容摘要", "textarea", "notes", values?.notes || "", { rows: 3 }));
   const actions = el("div", { className: "form-actions" });
   actions.append(button(editing ? "儲存修改" : "新增工作", "button primary", undefined, "submit"));
   if (editing) actions.append(button("取消編輯", "button secondary", () => { state.workEditing = null; onCancel(); }));
@@ -511,7 +511,7 @@ function workRow(item, actions) {
   if (state.workMode === "year") meta.append(el("span", { className: "type-chip", text: workKind(item) }));
   meta.append(el("span", { text: `${money(item.income)} · ${workHours(item.hours)} 小時` }));
   const info = el("div", { className: "work-info" }, [el("strong", { text: item.name })]);
-  if (item.notes) info.append(el("small", { className: "table-note", text: item.notes, title: item.notes }));
+  if (item.notes) info.append(el("span", { className: "work-abstract", text: item.notes, title: item.notes }));
   info.append(meta);
   const menu = el("div", { className: "work-row-menu", hidden: "" }, [
     button("編輯", "button ghost small", () => actions.edit(item)),
@@ -604,7 +604,7 @@ async function renderWorks(outlet) {
   frame.classList.add("works-page");
   let formCard = el("section");
   const formSlot = el("div", { className: "page-form-slot" }, [formCard]);
-  const search = field("搜尋", "search", "search", state.workSearch, { placeholder: "搜尋名稱、備註" });
+  const search = field("搜尋", "search", "search", state.workSearch, { placeholder: "搜尋名稱、摘要" });
   const addButton = button("＋ 新增工作", "button primary", () => {
     state.workFormOpen = !state.workFormOpen;
     state.workEditing = null;

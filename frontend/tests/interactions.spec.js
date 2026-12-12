@@ -346,6 +346,7 @@ test("工作紀錄的新增表單按了才展開，存成功後收起", async ({
   await expect(page.locator("#work-form")).toHaveCount(0);
   await page.getByRole("button", { name: "＋ 新增工作" }).click();
   await page.getByLabel("紀錄名稱").fill("新的一筆");
+  await page.getByLabel("內容摘要").fill("摘要文字");
   await page.getByRole("button", { name: "新增工作", exact: true }).click();
   await expect(page.locator(".toast", { hasText: "工作紀錄已新增" })).toBeVisible();
   await expect(page.locator("#work-form")).toHaveCount(0);
@@ -369,7 +370,7 @@ test("工作紀錄可依年份、性質收合分類，搜尋會展開符合的�
   await expect(page.locator(".work-item")).toHaveCount(0);
   await groups.first().locator("> summary").click();
   await expect(page.locator(".work-item")).toHaveCount(2);
-  await expect(page.locator(".work-item").nth(1)).toContainText("集合地點在大門");
+  await expect(page.locator(".work-item").nth(1).locator(".work-abstract")).toHaveText("集合地點在大門");
   // 三種分法一開始也是收著的；離開頁面再回來會重新收合。
   for (const mode of ["依性質", "年份＋性質", "依年份"]) await page.getByRole("button", { name: mode }).click();
   await expect(groups.first()).toHaveAttribute("open", "");
