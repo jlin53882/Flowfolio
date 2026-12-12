@@ -527,7 +527,7 @@ function workRow(item, actions) {
 }
 
 // 收著的群組先不建列，打開時才畫，筆數多也不拖慢。
-function workGroup({ id, title, items, open, forced, sub }, fill) {
+function workGroup({ id, title, items, forced, sub }, fill) {
   const sum = (name) => items.reduce((total, item) => total + Number(item[name] || 0), 0);
   const stats = el("small", {}, [el("span", { text: `${items.length} 筆` }), el("span", { text: `${money(sum("income"))} · ${workHours(sum("hours"))} 小時` })]);
   const summary = el("summary", {}, [el("strong", { text: title }), stats]);
@@ -537,7 +537,8 @@ function workGroup({ id, title, items, open, forced, sub }, fill) {
     details.dataset.filled = "true";
     fill(details);
   };
-  if (forced || (state.workOpen[id] ?? open)) { details.open = true; details.fill(); }
+  // 預設收合；只有搜尋中，或這次停留在本頁時打開過的組才展開。
+  if (forced || state.workOpen[id]) { details.open = true; details.fill(); }
   summary.addEventListener("click", () => {
     if (!details.open) details.fill();
     if (!forced) state.workOpen[id] = !details.open;
@@ -555,8 +556,8 @@ function renderWorkGroups(host, items, actions) {
   const rows = (list) => (details) => details.append(el("div", { className: "work-rows" }, list.map((item) => workRow(item, actions))));
   const byType = state.workMode === "type";
   const groups = [...groupBy(shown, byType ? workKind : workYear)];
-  host.replaceChildren(...groups.map(([key, list], index) => {
-    const group = { id: `${state.workMode}:${key}`, title: byType ? key : `${key} 年`, items: list, open: index === 0, forced: Boolean(term) };
+  host.replaceChildren(...groups.map(([key, list]) => {
+    const group = { id: `${state.workMode}:${key}`, title: byType ? key : `${key} 年`, items: list, forced: Boolean(term) };
     if (state.workMode !== "both") return workGroup(group, rows(list));
     return workGroup(group, (details) => details.append(...[...groupBy(list, workKind)].map(([kind, subList]) => (
       workGroup({ ...group, id: `${group.id}:${kind}`, title: kind, items: subList, sub: true }, rows(subList))
@@ -1217,6 +1218,7 @@ window.addEventListener("hashchange", () => {
   state.route = location.hash.replace(/^#\/?/, "") || "dashboard";
   // 換頁後回來先看清單；存失敗留下的草稿仍會讓表單打開。
   state.workFormOpen = Boolean(drafts.works);
+  state.workOpen = {};
   state.portfolioFormOpen = Boolean(drafts.portfolio);
   renderShell();
 });

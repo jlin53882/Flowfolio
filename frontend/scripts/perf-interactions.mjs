@@ -215,7 +215,7 @@ async function scenario(page, viewport, origin) {
     await measure(name, click(page.locator(`.nav-link[aria-label="${label}"]`)), `$('.topbar-title strong').textContent === ${JSON.stringify(label)} && ${ready}`, `$('.topbar-title strong').textContent === ${JSON.stringify(label)}`);
   };
   const pages = [
-    ["工作紀錄", "$('.work-item')"], ["作品集", "$('.portfolio-album')"], ["日常照片庫", "$('.gallery-album')"], ["目標", "$('.goal-card')"],
+    ["工作紀錄", "$('.work-group')"], ["作品集", "$('.portfolio-album')"], ["日常照片庫", "$('.gallery-album')"], ["目標", "$('.goal-card')"],
     ["待辦", "$('#page .list-row')"], ["分析", "$('.bar-group')"], ["設定", "$('.health-ok')"], ["總覽", "$('.stat-card')"],
   ];
   for (const [label, ready] of pages) await goto(label, `切換頁面：${label}（第一次）`, ready);
@@ -226,9 +226,9 @@ async function scenario(page, viewport, origin) {
   await measure("總覽：按「今天」", click(button("今天")), has(".list-row", now), has(".loading", "讀取") + " || " + has(".list-row", now));
 
   // 工作紀錄
-  await goto("工作紀錄", "切換頁面：工作紀錄（再次）", "$('.work-item')");
+  await goto("工作紀錄", "切換頁面：工作紀錄（再次）", "$('.work-group')");
   const summaryIs = (count) => `$('.work-summary').textContent === '共 ${count} 筆'`;
-  const modeIs = (label) => `$('.work-mode[aria-pressed="true"]').textContent === '${label}' && $('.work-item')`;
+  const modeIs = (label) => `$('.work-mode[aria-pressed="true"]').textContent === '${label}' && $('.work-group')`;
   await measure("工作：依性質", click(button("依性質")), modeIs("依性質"));
   await measure("工作：年份＋性質", click(button("年份＋性質")), modeIs("年份＋性質"));
   await measure("工作：依年份", click(button("依年份")), modeIs("依年份"));

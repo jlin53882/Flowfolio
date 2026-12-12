@@ -275,6 +275,7 @@ test("編輯整月工作紀錄可以保留 0 日並正常送出", async ({ page 
     if (request.method() === "PATCH" && request.url().includes("/api/v1/works/work-month")) requests.push(request);
   });
   await page.goto("/#/works");
+  await page.getByRole("button", { name: "全部展開" }).click();
   await page.getByRole("button", { name: "編輯或刪除：整月志工服務" }).click();
   await page.getByRole("button", { name: "編輯", exact: true }).click();
   const day = page.getByLabel("日（選填）", { exact: true });
@@ -363,9 +364,21 @@ test("工作紀錄可依年份、性質收合分類，搜尋會展開符合的�
   await expect(page.locator(".work-summary")).toHaveText("共 3 筆");
   await expect(groups.locator("> summary strong")).toHaveText(["2025 年", "2024 年"]);
   await expect(groups.first().locator("> summary small")).toContainText("2 筆NT$ 1,700 · 8.5 小時");
-  // 只有最新一組打開，收著的組不建列。
+  // 一打開全部收合，收著的組不建列。
+  await expect(page.locator(".work-list details[open]")).toHaveCount(0);
+  await expect(page.locator(".work-item")).toHaveCount(0);
+  await groups.first().locator("> summary").click();
   await expect(page.locator(".work-item")).toHaveCount(2);
   await expect(page.locator(".work-item").nth(1)).toContainText("集合地點在大門");
+  // 三種分法一開始也是收著的；離開頁面再回來會重新收合。
+  for (const mode of ["依性質", "年份＋性質", "依年份"]) await page.getByRole("button", { name: mode }).click();
+  await expect(groups.first()).toHaveAttribute("open", "");
+  await page.evaluate(() => { location.hash = "#/todos"; });
+  await expect(page.getByRole("button", { name: "新增待辦" })).toBeVisible();
+  await page.evaluate(() => { location.hash = "#/works"; });
+  await expect(groups.first()).toBeVisible();
+  await expect(page.locator(".work-list details[open]")).toHaveCount(0);
+  await groups.first().locator("> summary").click();
   await groups.nth(1).locator("> summary").click();
   await expect(page.locator(".work-item")).toHaveCount(3);
   await page.getByRole("button", { name: "全部收合" }).click();
@@ -407,6 +420,7 @@ test("手機版工作列完整顯示類型，⋯ 打開編輯刪除且不貼線"
   await page.setViewportSize({ width: 390, height: 844 });
   await mockApi(page, { works: [{ id: "w1", date: "2025-05-01", month: "2025-05", day: 0, name: "享管弦事音樂會後台工作人員_國家音樂廳B1", type: "工作", income: "0", hours: "0", notes: "" }] });
   await page.goto("/#/works");
+  await page.getByRole("button", { name: "全部展開" }).click();
   const row = page.locator(".work-item").first();
   await expect(row.locator(".type-chip")).toHaveText("工作");
   expect((await row.locator(".type-chip").boundingBox()).height).toBeLessThan(30);
@@ -467,6 +481,7 @@ test("工作紀錄一次讀完全部，合計完整；編輯不重新下載清�
   page.on("request", (request) => { if (request.method() === "GET" && request.url().includes("/api/v1/works")) listRequests += 1; });
   await page.goto("/#/works");
   await expect(page.locator(".work-summary")).toHaveText("共 100 筆");
+  await page.getByRole("button", { name: "全部展開" }).click();
   await expect(page.locator(".work-item")).toHaveCount(100);
   const first = page.locator(".work-item").first();
   await first.getByRole("button", { name: /^編輯或刪除/ }).click();
@@ -546,6 +561,7 @@ test("刪除工作立刻更新清單與合計，失敗時還原", async ({ page 
   page.on("dialog", (dialog) => dialog.accept());
   await page.goto("/#/works");
   await expect(page.locator(".work-summary")).toContainText("共 3 筆");
+  await page.getByRole("button", { name: "全部展開" }).click();
   const first = page.locator(".work-item").first();
   await first.getByRole("button", { name: /^編輯或刪除/ }).click();
   await first.getByRole("button", { name: "刪除", exact: true }).click();
