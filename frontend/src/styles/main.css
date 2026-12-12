@@ -225,10 +225,12 @@ td.numeric, th.numeric { text-align: right; }
 
 /* 同一列的格子等高，內容靠上排，名稱長短不同時間距才一致；摘要最多兩行。 */
 .portfolio-album { align-content: start; }
-.portfolio-dateline { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 6px; margin: 8px 4px 0; }
+.portfolio-dateline { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 6px; margin: 8px 0 0; }
 .portfolio-date { color: var(--muted); font-size: 12px; }
-.portfolio-album .portfolio-dateline + strong { margin-top: 0; }
-.portfolio-summary { display: -webkit-box; margin: 0 4px; overflow: hidden; color: var(--ink); font-size: 14px; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+
+/* 文字和照片左右切齊。 */
+.portfolio-album .portfolio-dateline + strong { margin: 0; }
+.portfolio-summary { display: -webkit-box; margin: 0;overflow: hidden; color: var(--ink); font-size: 14px; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .portfolio-detail .gallery-crumb h2 { flex: 1 1 200px; }
 .portfolio-meta { margin-bottom: 8px; }
 .portfolio-content { margin: 0 0 18px; color: var(--ink); white-space: pre-line; overflow-wrap: anywhere; }
