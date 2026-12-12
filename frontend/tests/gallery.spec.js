@@ -269,3 +269,17 @@ test("檢視器可左右滑動切換，返回鈕關閉", async ({ page, browser 
   await expect(touchPage.locator(".image-dialog")).toHaveCount(0);
   await context.close();
 });
+
+test("直式照片不會把相簿封面撐出框外", async ({ page }) => {
+  await mockGallery(page, { photos: Array.from({ length: 6 }, (_, index) => photo(`tall${index}`, "2026-05-01")) });
+  await page.route("**/api/v1/gallery/photos/*/file**", (route) => route.fulfill({ status: 200, contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="90" height="160"><rect width="90" height="160" fill="#0f766e"/></svg>' }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/#/gallery");
+  await expect(page.locator(".gallery-cover img")).toHaveCount(6);
+  await expect.poll(() => page.locator(".gallery-cover img").evaluateAll((images) => images.every((image) => image.naturalHeight > 0))).toBe(true);
+  const outside = await page.locator(".gallery-cover").evaluate((cover) => {
+    const box = cover.getBoundingClientRect();
+    return [...cover.querySelectorAll("img")].filter((image) => image.getBoundingClientRect().bottom > box.bottom + 1).length;
+  });
+  expect(outside).toBe(0);
+});
