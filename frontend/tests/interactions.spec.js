@@ -63,6 +63,7 @@ test("操作成功後頁面重繪，提示訊息仍會顯示", async ({ page }) 
     await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ id: "toast-todo", date: "2026-11-22", title: "提示測試", time: null, location: "", completed: false }) });
   });
   await page.goto("/#/todos");
+  await page.getByRole("button", { name: "＋ 新增待辦" }).click();
   await page.locator('[name="title"]').fill("提示測試");
   await page.getByRole("button", { name: "新增待辦", exact: true }).click();
   await expect(page.locator(".toast", { hasText: "待辦已儲存" })).toBeVisible();
@@ -83,8 +84,9 @@ test("待辦完成與刪除失敗時顯示錯誤並保留項目", async ({ page 
   await check.click(); // 失敗時會立即還原勾選，check() 的狀態斷言會競爭
   await expect(page.locator(".toast.error, .toast", { hasText: /伺服器暫時無法處理|失敗|錯誤/ }).first()).toBeVisible();
   await expect(check).not.toBeChecked();
-  await page.getByRole("button", { name: "刪除", exact: true }).click();
-  await expect(page.getByText("失敗測試", { exact: true })).toBeVisible();
+  await page.locator(".task-open").click();
+  await page.locator(".task-sheet").getByRole("button", { name: "刪除", exact: true }).click();
+  await expect(page.locator(".task-title", { hasText: "失敗測試" })).toBeVisible();
 });
 
 test("作品圖片預覽可以開啟與關閉", async ({ page }) => {
@@ -316,15 +318,74 @@ test("目標頁面顯示進行中與已達成且不含計時器", async ({ page 
   await mockApi(page);
   await page.goto("/#/practice");
   await expect(page.locator("#page h1")).toHaveText("目標紀錄與回報");
-  await expect(page.getByRole("heading", { name: "進行中目標", exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "已達成", exact: true })).toBeVisible();
-  await expect(page.locator(".goal-card")).toHaveCount(2);
+  await expect(page.locator(".task-count")).toHaveText("共 2 個目標");
+  // 已達成的收在下面，打開才畫。
+  await expect(page.locator(".task-card")).toHaveCount(1);
+  await page.locator(".task-finished > summary").click();
+  await expect(page.locator(".task-card")).toHaveCount(2);
+  await expect(page.locator(".task-card.is-done")).toContainText("完成於");
+  await page.getByRole("button", { name: "＋ 新增目標" }).click();
+  await expect(page.getByLabel("內容摘要", { exact: true })).toBeVisible();
   await expect(page.getByLabel("目前進度", { exact: true })).toHaveCount(0);
   await expect(page.getByLabel("目標值", { exact: true })).toHaveCount(0);
   await expect(page.getByLabel("單位", { exact: true })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "標記已達成", exact: true })).toBeVisible();
+  await page.locator(".task-card:not(.is-done) .task-open").click();
+  await expect(page.locator(".task-sheet").getByRole("button", { name: "標記已達成", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "開始練習", exact: true })).toHaveCount(0);
   await expect(page.getByText("計時中", { exact: true })).toHaveCount(0);
+});
+
+test("待辦橫卡依日期排序，打勾的收到下面，點卡片才有編輯刪除", async ({ page }) => {
+  await mockApi(page);
+  const todo = (id, date, title, more = {}) => ({ id, date, time: null, title, location: "", completed: false, ...more });
+  const todos = [todo("b", "2099-03-02", "後天的事"), todo("a", "2099-03-01", "先做的事", { time: "14:00", location: "圖書館" }), todo("c", "2099-02-01", "做完的事", { completed: true })];
+  await page.route(/\/api\/v1\/todos\?/, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(paged(new URL(route.request().url()), todos)) }));
+  let patched;
+  await page.route("**/api/v1/todos/a", async (route) => {
+    patched = route.request().postDataJSON();
+    Object.assign(todos[1], patched);
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(todos[1]) });
+  });
+  await page.goto("/#/todos");
+  await expect(page.locator(".task-count")).toHaveText("共 3 件待辦");
+  await expect(page.locator(".task-title")).toHaveText(["先做的事", "後天的事"]);
+  await expect(page.locator(".task-card").first().locator(".task-cover")).toContainText("14:00");
+  // 表單平常收著。
+  await expect(page.locator("#todo-form")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "刪除" })).toHaveCount(0);
+  await page.locator('[name="search"]').fill("圖書館");
+  await expect(page.locator(".task-title")).toHaveText(["先做的事"]);
+  await page.locator('[name="search"]').fill("");
+  await page.locator(".task-open").first().click();
+  const sheet = page.locator(".task-sheet");
+  await expect(sheet).toContainText("圖書館");
+  await sheet.getByRole("button", { name: "編輯", exact: true }).click();
+  await expect(sheet).not.toBeVisible();
+  await expect(page.locator('#todo-form [name="title"]')).toHaveValue("先做的事");
+  await page.getByRole("button", { name: "取消編輯" }).click();
+  await expect(page.locator("#todo-form")).toHaveCount(0);
+  // 打勾後卡片移到收著的「已完成」裡，所以用 click 不用 check。
+  await page.getByRole("checkbox", { name: "已完成：先做的事" }).click();
+  await expect(page.locator(".task-finished > summary")).toHaveText("已完成（2）");
+  expect(patched).toEqual({ completed: true });
+  await expect(page.locator(".task-title")).toHaveText(["後天的事"]);
+});
+
+test("待辦一次讀完，畫面分批畫出", async ({ page }) => {
+  await mockApi(page);
+  const todos = Array.from({ length: 250 },(_, index) => ({ id: `t${index}`, date: "2026-11-01", time: null, title: `待辦 ${index}`, location: "", completed: false }));
+  await page.route(/\/api\/v1\/todos\?/, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(paged(new URL(route.request().url()), todos)) }));
+  let listRequests = 0;
+  page.on("request", (request) => { if (request.method() === "GET" && request.url().includes("/api/v1/todos")) listRequests += 1; });
+  await page.goto("/#/todos");
+  await expect(page.locator(".task-count")).toHaveText("共 250 件待辦");
+  const cards = page.locator(".task-card");
+  await expect(cards).toHaveCount(100);
+  await expect.poll(async () => {
+    if (await page.locator(".load-more").count()) await page.locator(".load-more").scrollIntoViewIfNeeded().catch(() => {});
+    return cards.count();
+  }).toBe(250);
+  expect(listRequests).toBe(1);
 });
 
 test("工作紀錄的新增表單按了才展開，存成功後收起", async ({ page }) => {
@@ -494,13 +555,12 @@ test("工作紀錄一次讀完全部，合計完整；編輯不重新下載清�
 });
 
 test("長清單分頁載入，可載入全部", async ({ page }) => {
-  await mockApi(page);
-  const todos = Array.from({ length: 100 }, (_, index) => ({ id: `t${index}`, date: "2026-11-01", time: null, title: `待辦 ${index}`, location: "", completed: false }));
-  await page.route(/\/api\/v1\/todos\?/, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(paged(new URL(route.request().url()), todos)) }));
+  const works = Array.from({ length: 100 }, (_, index) => ({ id: `p${index}`, date: "2026-11-01", project: `作品 ${index}`, category: "測試", content: "", media: [] }));
+  await mockApi(page, { portfolio: works });
   let listRequests = 0;
-  page.on("request", (request) => { if (request.method() === "GET" && request.url().includes("/api/v1/todos")) listRequests += 1; });
-  await page.goto("/#/todos");
-  const rows = page.locator("#page .list-row");
+  page.on("request", (request) => { if (request.method() === "GET" && request.url().includes("/api/v1/portfolio")) listRequests += 1; });
+  await page.goto("/#/portfolio");
+  const rows = page.locator(".portfolio-album");
   await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(40);
   await expect.poll(async () => {
     if (await page.locator(".load-more").count()) await page.locator(".load-more").scrollIntoViewIfNeeded().catch(() => {});
@@ -540,15 +600,17 @@ test("送出後立刻顯示，伺服器拒絕時還原清單並填回表單", as
     await route.fulfill({ status: 422, contentType: "application/json", body: JSON.stringify({ error: { message: "標題不可用" } }) });
   });
   await page.goto("/#/todos");
+  await page.getByRole("button", { name: "＋ 新增待辦" }).click();
   await page.locator('[name="title"]').fill("樂觀新增");
   await page.getByRole("button", { name: "新增待辦", exact: true }).click();
-  const row = page.locator(".list-row.is-pending");
+  const row = page.locator(".task-card.is-pending");
   await expect(row).toContainText("樂觀新增");
-  await expect(row.getByRole("button", { name: "刪除" })).toBeDisabled();
+  await expect(row.getByRole("checkbox")).toBeDisabled();
+  await expect(row.locator(".task-open")).toBeDisabled();
   await expect(page.locator('[name="title"]')).toHaveValue("");
   release();
   await expect(page.locator(".toast", { hasText: "標題不可用" })).toBeVisible();
-  await expect(page.locator(".list-row")).toHaveCount(0);
+  await expect(page.locator(".task-card")).toHaveCount(0);
   await expect(page.locator('[name="title"]')).toHaveValue("樂觀新增");
 });
 

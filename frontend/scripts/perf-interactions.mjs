@@ -37,7 +37,7 @@ function seed() {
   db = {
     // 四個年份、兩種性質，依日期新到舊（和後端排序一致）。
     works: range(49, (i) => { const month = `${2025 - Math.floor(i / 13)}-${String(12 - (i % 13 % 12)).padStart(2, "0")}`; return { id: `w${i}`, date: `${month}-01`, month, day: 0, name: `活動後台工作人員_${i}`, type: i % 2 ? "志工" : "工作", income: "1200", hours: "3.5", notes: "" }; }).sort((a, b) => b.date.localeCompare(a.date)),
-    todos: range(30, (i) => ({ id: `t${i}`, date: now, time: null, title: `待辦事項 ${i}`, location: "", completed: false })),
+    todos: range(30, (i) => ({ id: `t${i}`, date: now, time: null, title: `待辦事項 ${i}`, location: "", completed: i >= 24 })),
     goals: range(10, (i) => ({ id: `g${i}`, title: `目標 ${i}`, category: "學習", description: "每週完成閱讀進度", target_value: "1", due_date: "2026-12-31", status: i < 6 ? "active" : "completed", progress_percent: i < 6 ? 30 : 100, completed_at: i < 6 ? null : `${now}T10:00:00`, progress_logs: [] })),
     portfolio: range(4, (i) => ({ id: `p${i}`, date: `2026-0${9 - i}-01`, project: `作品 ${i}`, category: "活動攝影", content: "多張照片", media: range(32, (j) => media(`p${i}m${j}`)) })),
     albums: range(5, (i) => ({ id: `a${i}`, name: `相簿 ${i}` })),
@@ -215,8 +215,8 @@ async function scenario(page, viewport, origin) {
     await measure(name, click(page.locator(`.nav-link[aria-label="${label}"]`)), `$('.topbar-title strong').textContent === ${JSON.stringify(label)} && ${ready}`, `$('.topbar-title strong').textContent === ${JSON.stringify(label)}`);
   };
   const pages = [
-    ["工作紀錄", "$('.work-group')"], ["作品集", "$('.portfolio-album')"], ["日常照片庫", "$('.gallery-album')"], ["目標", "$('.goal-card')"],
-    ["待辦", "$('#page .list-row')"], ["分析", "$('.bar-group')"], ["設定", "$('.health-ok')"], ["總覽", "$('.stat-card')"],
+    ["工作紀錄", "$('.work-group')"], ["作品集", "$('.portfolio-album')"], ["日常照片庫", "$('.gallery-album')"], ["目標", "$('#page h1').textContent.startsWith('目標') && $('.task-card')"],
+    ["待辦", "$('#page h1').textContent === '待辦事項' && $('.task-card')"], ["分析", "$('.bar-group')"], ["設定", "$('.health-ok')"], ["總覽", "$('.stat-card')"],
   ];
   for (const [label, ready] of pages) await goto(label, `切換頁面：${label}（第一次）`, ready);
   for (const [label, ready] of pages) await goto(label, `切換頁面：${label}（再次）`, ready);
@@ -269,25 +269,40 @@ async function scenario(page, viewport, origin) {
   await edited.getByRole("button", { name: /^編輯或刪除/ }).click();
   await measure("工作：刪除", click(edited.getByRole("button", { name: "刪除", exact: true })), `!${has(".work-info strong", "效能修改工作")}`);
 
-  // 待辦
-  await goto("待辦", "切換頁面：待辦（再次）", "$('#page .list-row')");
-  await page.locator('#todo-form [name="title"]').fill("效能新增待辦");
-  await measure("待辦：新增", click(button("新增待辦")), has("#page .list-row", "效能新增待辦"));
-  await measure("待辦：勾選完成", click(page.locator('#page .list-row input[type="checkbox"]').first()), "$('#page .list-row.is-done')");
-  await measure("待辦：按「編輯」", click(page.locator("#page .list-row").first().getByRole("button", { name: "編輯" })), "$$('#todo-form button').some((b) => b.textContent === '儲存修改')");
-  await page.locator('#todo-form [name="title"]').fill("效能修改待辦");
-  await measure("待辦：儲存修改", click(button("儲存修改")), has("#page .list-row", "效能修改待辦"));
-  await measure("待辦：刪除",click(page.locator("#page .list-row", { hasText: "效能修改待辦" }).getByRole("button", { name: "刪除" })), `!${has("#page .list-row", "效能修改待辦")}`);
-
-  // 目標
-  await goto("目標", "切換頁面：目標（再次）", "$('.goal-card')");
-  await page.locator('#goal-form [name="title"]').fill("效能新增目標");
-  await measure("目標：新增", click(button("建立目標")), has(".goal-card h3", "效能新增目標"));
-  await measure("目標：標記已達成", click(page.locator(".goal-card", { hasText: "效能新增目標" }).getByRole("button", { name: "標記已達成" })), `$$('.goal-card.is-completed h3').some((n) => n.textContent === '效能新增目標')`);
-  await measure("目標：按「編輯」", click(page.locator(".goal-card", { hasText: "效能新增目標" }).getByRole("button", { name: "編輯" })), "$$('#goal-form button').some((b) => b.textContent === '儲存目標')");
-  await page.locator('#goal-form [name="description"]').fill("效能修改說明");
-  await measure("目標：儲存修改", click(button("儲存目標")), has(".goal-description", "效能修改說明"));
-  await measure("目標：刪除",click(page.locator(".goal-card", { hasText: "效能新增目標" }).getByRole("button", { name: "刪除" })), `!${has(".goal-card h3", "效能新增目標")}`);
+  // 待辦、目標：同一套橫卡版面
+  for (const kind of [
+    { label: "待辦", heading: "待辦事項", add: "＋ 新增待辦", submit: "新增待辦", save: "儲存修改", form: "#todo-form", done: null },
+    { label: "目標", heading: "目標紀錄與回報", add: "＋ 新增目標", submit: "建立目標", save: "儲存目標", form: "#goal-form", done: "標記已達成" },
+  ]) {
+    const { label } = kind;
+    const added = `效能新增${label}`;
+    const changed = `效能修改${label}`;
+    const card = (text) => page.locator(".task-card", { hasText: text }).first();
+    const sheetButton = (name) => page.locator(".task-sheet").getByRole("button", { name, exact: true });
+    const sheetOpen = "$('.task-sheet').open";
+    const stillActive = (text) => has(".task-card:not(.is-done) .task-title", text);
+    await goto(label, `切換頁面：${label}（再次）`, `$('#page h1').textContent === '${kind.heading}' && $('.task-card')`);
+    await measure(`${label}：展開新增表單`, click(button(kind.add)), `$('${kind.form}')`);
+    await page.locator(`${kind.form} [name="title"]`).fill(added);
+    await measure(`${label}：新增`, click(button(kind.submit)), has(".task-title", added));
+    await measure(`${label}：打開內容`, click(card(added).locator(".task-open")), sheetOpen);
+    await measure(`${label}：按背景關閉內容`, () => page.mouse.click(viewport.width / 2, 20), "!$('.task-sheet').open");
+    await card(added).locator(".task-open").click();
+    await measure(`${label}：按「編輯」`, click(sheetButton("編輯")), `$$('${kind.form} button').some((b) => b.textContent === '${kind.save}')`);
+    await page.locator(`${kind.form} [name="title"]`).fill(changed);
+    await measure(`${label}：儲存修改`, click(button(kind.save)), has(".task-title", changed));
+    if (kind.done) {
+      await card(changed).locator(".task-open").click();
+      await measure(`${label}：標記已達成`, click(sheetButton(kind.done)), `!${stillActive(changed)}`);
+    } else {
+      await measure(`${label}：勾選完成`, click(card(changed).getByRole("checkbox")), `!${stillActive(changed)}`);
+    }
+    await measure(`${label}：展開已完成`, click(page.locator(".task-finished > summary")), has(".task-card.is-done .task-title", changed));
+    await card(changed).locator(".task-open").click();
+    await measure(`${label}：刪除`, click(sheetButton("刪除")), `!${has(".task-title", changed)}`);
+    const term = `${label === "待辦" ? "事項" : "目標"} 1`;
+    await measure(`${label}：搜尋`, fill('[name="search"]', term), `$$('.task-title').length && $$('.task-title').every((n) => n.textContent.includes('${term}'))`);
+  }
 
   // 作品集：相簿格 → 照片方格 → 共用的全螢幕檢視器
   await goto("作品集", "切換頁面：作品集（再次）", "$('.portfolio-album')");

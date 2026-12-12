@@ -26,6 +26,10 @@ const state = {
   date: today(),
   workEditing: null,
   goalEditing: null,
+  goalFormOpen: false,
+  todoEditing: null,
+  todoFormOpen: false,
+  finishedOpen: {},
   portfolioEditing: null,
   portfolioFormOpen: false,
   workFormOpen: false,
@@ -709,64 +713,13 @@ function todoForm(editing, onCancel, values = editing) {
   const actions = el("div", { className: "form-actions" }); actions.append(button(editing ? "儲存修改" : "新增待辦", "button primary", undefined, "submit")); if (editing) actions.append(button("取消編輯", "button secondary", () => { state.todoEditing = null; onCancel(); })); form.append(actions); return form;
 }
 
-async function renderTodos(outlet) {
-  const frame = pageFrame("Todos", "待辦事項", "把日期、時間與地點保留在同一筆資料裡，完成狀態可直接回寫。");
-  const layout = el("div", { className: "two-column" });
-  let formCard = el("section");
-  const listCard = card("待辦清單", "按日期與時間排序。"); const list = el("div", { className: "stack-list" }); listCard.append(list); layout.append(formCard, listCard); frame.append(layout); outlet.replaceChildren(frame);
-  function mountForm() {
-    const draft = takeDraft("todos", state.todoEditing);
-    const next = card(state.todoEditing ? "編輯待辦" : "新增待辦");
-    const form = todoForm(state.todoEditing, mountForm, draft?.body || state.todoEditing);
-    trackDirty(form);
-    next.append(form);
-    formCard = mountCard(formCard, next);
-    onSubmit(form, () => {
-      const body = { date: getValue(form, '[name="date"]'), time: getValue(form, '[name="time"]') || null, title: getValue(form, '[name="title"]'), location: getValue(form, '[name="location"]') };
-      const editing = state.todoEditing;
-      state.todoEditing = null;
-      mountForm();
-      saveRecord({ name: "todos", body, preview: editing ? body : { ...body, completed: false }, editing, message: "待辦已儲存", formId: "todo-form", mount: mountForm, restore: (item) => { state.todoEditing = item; } });
-    });
-  }
-  mountForm();
-  const remove = (item) => {
-    if (!confirm("確定要刪除這個待辦嗎？")) return;
-    if (state.todoEditing?.id === item.id) { state.todoEditing = null; mountForm(); }
-    commit(removeItem("todos", item.id), () => api(`/api/v1/todos/${item.id}`, { method: "DELETE" }), "待辦已刪除");
-  };
-  const createRow = (item) => {
-    const row = el("div", { className: `list-row ${item.completed ? "is-done" : ""}` });
-    const check = el("input", { type: "checkbox" });
-    check.checked = item.completed;
-    check.addEventListener("change", () => {
-      const completed = check.checked;
-      commit(updateItem("todos", item.id, { completed }), () => api(`/api/v1/todos/${item.id}`, { method: "PATCH", body: { completed } }));
-    });
-    row.append(check, el("div", { className: "row-main" }, [el("strong", { text: item.title }), el("small", { text: `${dateText(item.date)}${item.time ? ` · ${item.time}` : ""}${item.location ? ` · ${item.location}` : ""}` })]), button("編輯", "button ghost small", () => { state.todoEditing = item; mountForm(); }), button("刪除", "button danger small", () => remove(item)));
-    return markPending(row, item);
-  };
-  const key = "/api/v1/todos";
-  async function reload({ local = false } = {}) {
-    try {
-      await load(key, (entry) => {
-        list.replaceChildren();
-        if (!entry.items.length) list.append(emptyState("目前沒有待辦"));
-        else renderList(list, key, entry, createRow);
-      }, { local, isLive: () => list.isConnected, onStale: showStale });
-    } catch (error) { list.replaceChildren(emptyState(formatError(error))); }
-  }
-  reloadPage = reload;
-  await reload();
-}
-
 function goalForm(editing, onCancel, values = editing) {
   const form = el("form", { className: "form-grid", id: "goal-form" });
   const fields = [
     field("目標名稱", "text", "title", values?.title || "", { required: true, placeholder: "例如：完成一本書" }),
     field("目標類別", "text", "category", values?.category || "學習", { required: true, placeholder: "例如：學習、工作、健康" }),
     field("目標日期", "date", "due_date", values?.due_date || ""),
-    field("目標說明", "textarea", "description", values?.description || "", { rows: 4 }),
+    field("內容摘要", "textarea", "description", values?.description || "", { rows: 4 }),
   ];
   form.append(...fields);
   const actions = el("div", { className: "form-actions" });
@@ -776,88 +729,232 @@ function goalForm(editing, onCancel, values = editing) {
   return form;
 }
 
-function renderGoalCard(item, edit, remove) {
-  const node = el("article", { className: `goal-card ${item.status === "completed" ? "is-completed" : ""}` });
-  const header = el("div", { className: "goal-card-header" });
-  const copy = el("div", {});
-  copy.append(el("span", { className: "goal-category", text: item.category }), el("h3", { text: item.title }));
-  header.append(copy, el("span", { className: "goal-status", text: item.status === "completed" ? "已達成" : "進行中" }));
-  node.append(header);
-  if (item.description) node.append(el("p", { className: "goal-description", text: item.description }));
-  const meta = el("div", { className: "goal-meta" });
-  meta.append(el("span", { text: item.due_date ? `期限 ${dateText(item.due_date)}` : "未設定期限" }));
-  node.append(meta);
-  const progress = el("div", { className: "goal-progress-track", role: "progressbar", "aria-label": `${item.title} 進度`, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(item.progress_percent) });
-  progress.append(el("div", { className: "goal-progress-bar", style: `width:${item.progress_percent}%` }));
-  node.append(progress, el("div", { className: "goal-progress-values" }, [el("span", { text: item.status === "completed" ? `完成於 ${dateText(item.completed_at?.slice(0, 10))}` : "尚未達成" })]));
-  const updateStatus = (completed) => {
-    const body = { current_value: completed ? item.target_value : "0", record_date: today(), note: completed ? "標記為已達成" : "恢復進行中" };
-    commit(moveGoal(item, completed), () => api(`/api/v1/goals/${item.id}/progress`, { method: "POST", body }), completed ? "目標已達成" : "目標已恢復進行中");
-  };
-  const actions = el("div", { className: "actions goal-actions" });
-  actions.append(button(item.status === "completed" ? "恢復進行中" : "標記已達成", "button secondary small", () => updateStatus(item.status !== "completed")), button("編輯", "button ghost small", () => edit(item)), button("刪除", "button danger small", () => remove(item)));
-  node.append(actions);
-  return markPending(node, item);
+// 待辦和目標共用的版面：一列一件的橫卡，點卡片看操作，打勾的收到下面。
+function daysAway(date) {
+  const days = Math.round((Date.parse(date) - Date.parse(today())) / 86400000);
+  if (days === 0) return "今天";
+  return days > 0 ? `還有 ${days} 天` : `過期 ${-days} 天`;
 }
 
-async function renderGoals(outlet) {
-  const frame = pageFrame("Goals", "目標紀錄與回報", "不限鋼琴，建立學習、工作、健康與生活中的各種目標。");
-  const layout = el("div", { className: "goal-layout" });
-  let editor = el("section");
-  const activeCard = card("進行中目標", "還在持續累積的目標。");
-  const activeList = el("div", { className: "goal-list" });
-  activeCard.append(activeList);
-  const achievedCard = card("已達成", "完成的目標會保留達成日期。");
-  achievedCard.classList.add("goal-achieved");
-  const achievedList = el("div", { className: "goal-list" });
-  achievedCard.append(achievedList);
-  layout.append(editor, activeCard, achievedCard);
-  frame.append(layout);
+function todoCover(item) {
+  const day = new Date(`${item.date}T00:00:00`);
+  return [el("small", { text: `${day.getMonth() + 1}月` }), el("span", { className: "task-day", text: day.getDate() }), el("small", { text: `週${"日一二三四五六"[day.getDay()]}${item.time ? ` ${item.time}` : ""}` })];
+}
+
+const TODO_PAGE = {
+  name: "todos",
+  eyebrow: "Todos",
+  title: "待辦事項",
+  description: "把日期、時間與地點保留在同一筆資料裡，完成狀態可直接回寫。",
+  noun: "待辦",
+  unit: "件待辦",
+  searchHint: "搜尋標題、地點",
+  finished: "已完成",
+  doneAction: "標記完成",
+  undoAction: "改回未完成",
+  empty: "目前沒有待辦",
+  cleared: "都做完了",
+  confirmDelete: "確定要刪除這個待辦嗎？",
+  deleted: "待辦已刪除",
+  keys: ["/api/v1/todos"],
+  formId: "todo-form",
+  form: todoForm,
+  editingKey: "todoEditing",
+  openKey: "todoFormOpen",
+  read: (form) => ({ date: getValue(form, '[name="date"]'), time: getValue(form, '[name="time"]') || null, title: getValue(form, '[name="title"]'), location: getValue(form, '[name="location"]') }),
+  preview: (body) => ({ ...body, completed: false }),
+  saved: () => "待辦已儲存",
+  isDone: (item) => Boolean(item.completed),
+  setDone: (item, completed) => commit(updateItem("todos", item.id, { completed }), () => api(`/api/v1/todos/${item.id}`, { method: "PATCH", body: { completed } })),
+  cover: todoCover,
+  date: (item) => item.date,
+  dateline: (item) => [dateText(item.date), item.completed ? "已完成" : daysAway(item.date)],
+  meta: (item) => `${dateText(item.date)}${item.time ? ` ${item.time}` : ""}`,
+  summary: (item) => item.location,
+  searchable: (item) => [item.title, item.location],
+};
+
+const goalDue = (item) => (item.due_date ? `期限 ${dateText(item.due_date)}` : "未設定期限");
+const goalFinishedAt = (item) => (item.completed_at ? `完成於 ${dateText(item.completed_at.slice(0, 10))}` : "已達成");
+
+const GOAL_PAGE = {
+  name: "goals",
+  eyebrow: "Goals",
+  title: "目標紀錄與回報",
+  description: "不限鋼琴，建立學習、工作、健康與生活中的各種目標。",
+  noun: "目標",
+  unit: "個目標",
+  searchHint: "搜尋名稱、類別或摘要",
+  finished: "已達成",
+  doneAction: "標記已達成",
+  undoAction: "恢復進行中",
+  empty: "目前沒有進行中的目標",
+  cleared: "進行中的目標都達成了",
+  confirmDelete: "確定要刪除這個目標與進度紀錄嗎？",
+  deleted: "目標已刪除",
+  keys: ["/api/v1/goals?status=active", "/api/v1/goals?status=completed"],
+  formId: "goal-form",
+  form: goalForm,
+  editingKey: "goalEditing",
+  openKey: "goalFormOpen",
+  read: (form) => ({ title: getValue(form, '[name="title"]'), category: getValue(form, '[name="category"]'), due_date: getValue(form, '[name="due_date"]') || null, description: getValue(form, '[name="description"]') }),
+  preview: (body) => ({ ...body, status: "active", progress_percent: 0, completed_at: null, target_value: "1" }),
+  saved: (editing) => (editing ? "目標已更新" : "目標已建立"),
+  isDone: (item) => item.status === "completed",
+  setDone: (item, completed) => {
+    const body = { current_value: completed ? item.target_value : "0", record_date: today(), note: completed ? "標記為已達成" : "恢復進行中" };
+    return commit(moveGoal(item, completed), () => api(`/api/v1/goals/${item.id}/progress`, { method: "POST", body }), completed ? "目標已達成" : "目標已恢復進行中");
+  },
+  cover: (item) => [el("span", { className: "task-word", text: item.category }), el("small", { text: item.status === "completed" ? "已達成" : "進行中" })],
+  date: (item) => item.due_date,
+  dateline: (item) => [goalDue(item), item.status === "completed" ? goalFinishedAt(item) : item.due_date ? daysAway(item.due_date) : ""],
+  meta: (item) => [item.category, goalDue(item), item.status === "completed" ? goalFinishedAt(item) : ""].filter(Boolean).join(" · "),
+  summary: (item) => item.description,
+  searchable: (item) => [item.title, item.category, item.description],
+};
+
+async function renderTaskPage(outlet, page) {
+  const frame = pageFrame(page.eyebrow, page.title, page.description);
+  frame.classList.add("task-page");
+  const entries = new Map();
+  let term = "";
+  const addLabel = `＋ 新增${page.noun}`;
+  const addButton = button(addLabel, "button primary", () => {
+    state[page.openKey] = state[page.editingKey] ? true : !state[page.openKey];
+    state[page.editingKey] = null;
+    mountForm();
+  });
+  const search = field("搜尋", "search", "search", "", { placeholder: page.searchHint });
+  const toolbar = el("div", { className: "toolbar page-toolbar works-toolbar" }, [addButton, search]);
+  let formCard = el("section");
+  const formSlot = el("div", { className: "page-form-slot" }, [formCard]);
+  const count = el("p", { className: "task-count", "aria-live": "polite" });
+  const list = el("div");
+  const sheet = el("dialog", { className: "task-sheet", "aria-label": `${page.noun}內容` });
+  sheet.addEventListener("click", (event) => { if (event.target === sheet) sheet.close(); });
+  frame.append(toolbar, formSlot, count, list, sheet);
   outlet.replaceChildren(frame);
 
   function mountForm() {
-    const draft = takeDraft("goals", state.goalEditing);
-    const next = card(state.goalEditing ? "編輯目標" : "建立新目標", "設定名稱、類別與日期，完成後可標記為已達成。");
-    const form = goalForm(state.goalEditing, mountForm, draft?.body || state.goalEditing);
+    const editing = state[page.editingKey];
+    const open = Boolean(editing) || state[page.openKey];
+    addButton.textContent = open && !editing ? "收起表單" : addLabel;
+    if (!open) { formCard = mountCard(formCard, el("section", { hidden: "" })); return; }
+    const draft = takeDraft(page.name, editing);
+    const next = card(`${editing ? "編輯" : "新增"}${page.noun}`);
+    const close = () => { state[page.openKey] = false; mountForm(); };
+    const form = page.form(editing, close, draft?.body || editing);
     trackDirty(form);
     next.append(form);
-    editor = mountCard(editor, next);
+    formCard = mountCard(formCard, next);
     onSubmit(form, async () => {
-    const body = { title: getValue(form, '[name="title"]'), category: getValue(form, '[name="category"]'), due_date: getValue(form, '[name="due_date"]') || null, description: getValue(form, '[name="description"]') };
-      const editing = state.goalEditing;
-      state.goalEditing = null;
+      const body = page.read(form);
+      const target = state[page.editingKey];
+      // 送出期間表單留著（清空），存失敗才填得回來；存成功且沒有接著打下一筆就收起。
+      state[page.editingKey] = null;
+      state[page.openKey] = true;
       mountForm();
-      const preview = editing ? body : { ...body, status: "active", progress_percent: 0, completed_at: null, target_value: "1" };
-      saveRecord({ name: "goals", body, preview, editing, message: editing ? "目標已更新" : "目標已建立", formId: "goal-form", mount: mountForm, restore: (item) => { state.goalEditing = item; } });
+      const saved = await saveRecord({ name: page.name, body, preview: target ? body : page.preview(body), editing: target, message: page.saved(target), formId: page.formId, mount: mountForm, restore: (item) => { state[page.editingKey] = item; state[page.openKey] = true; } });
+      const current = document.querySelector(`#${page.formId}`);
+      if (saved && current && !current.dataset.dirty && !state[page.editingKey]) close();
     });
   }
-  mountForm();
-  const edit = (item) => { state.goalEditing = item; mountForm(); window.scrollTo({ top: 0, behavior: "smooth" }); };
 
+  const edit = (item) => { state[page.editingKey] = item; mountForm(); window.scrollTo({ top: 0, behavior: "smooth" }); };
   const remove = (item) => {
-    if (!confirm("確定要刪除這個目標與進度紀錄嗎？")) return;
-    if (state.goalEditing?.id === item.id) { state.goalEditing = null; mountForm(); }
-    commit(removeItem("goals", item.id), () => api(`/api/v1/goals/${item.id}`, { method: "DELETE" }), "目標已刪除");
+    if (!confirm(page.confirmDelete)) return;
+    if (state[page.editingKey]?.id === item.id) { state[page.editingKey] = null; state[page.openKey] = false; mountForm(); }
+    commit(removeItem(page.name, item.id), () => api(`/api/v1/${page.name}/${item.id}`, { method: "DELETE" }), page.deleted);
   };
 
-  async function reload({ local = false } = {}) {
-    const sections = [["active", activeList, "目前沒有進行中的目標"], ["completed", achievedList, "還沒有已達成的目標"]];
-    await Promise.all(sections.map(async ([status, list, empty]) => {
-      const key = `/api/v1/goals?status=${status}`;
-      try {
-        await load(key, (entry) => {
-          list.replaceChildren();
-          if (!entry.items.length) list.append(emptyState(empty));
-          else renderList(list, key, entry, (item) => renderGoalCard(item, edit, remove));
-        }, { local, isLive: () => list.isConnected, onStale: showStale });
-      } catch (error) {
-        list.replaceChildren(emptyState(formatError(error)));
-      }
-    }));
+  function showSheet(item) {
+    const done = page.isDone(item);
+    const act = (label, variant, run) => button(label, variant, () => { sheet.close(); run(); });
+    const body = el("div", { className: "task-sheet-body" }, [el("h2", { text: item.title }), el("p", { className: "task-meta", text: page.meta(item) })]);
+    const summary = page.summary(item);
+    if (summary) body.append(el("p", { text: summary }));
+    body.append(el("div", { className: "task-sheet-actions" }, [
+      act(done ? page.undoAction : page.doneAction, "button primary", () => page.setDone(item, !done)),
+      act("編輯", "button ghost", () => edit(item)),
+      act("刪除", "button danger", () => remove(item)),
+    ]));
+    sheet.replaceChildren(body);
+    sheet.showModal();
   }
+
+  function taskCard(item) {
+    const done = page.isDone(item);
+    const [when, status] = page.dateline(item);
+    const text = el("span", { className: "task-text" }, [el("span", { className: "task-dateline" }, [el("span", { text: when }), el("span", { text: status })]), el("span", { className: "task-title", text: item.title })]);
+    const summary = page.summary(item);
+    if (summary) text.append(el("span", { className: "task-summary", text: summary }));
+    const open = el("button", { type: "button", className: "task-open" }, [el("span", { className: "task-cover" }, page.cover(item)), text]);
+    open.addEventListener("click", () => showSheet(item));
+    const check = el("input", { type: "checkbox", "aria-label": `${page.finished}：${item.title}` });
+    check.checked = done;
+    check.addEventListener("change", () => page.setDone(item, check.checked));
+    return markPending(el("article", { className: done ? "task-card is-done" : "task-card" }, [open, el("label", { className: "task-check" }, check)]), item);
+  }
+
+  // 一次先畫 100 張，捲到接近底部再接著畫，筆數多也不拖慢；重畫時保留已經畫出的張數，捲動位置不跳。
+  const drawn = {};
+  function rows(items, part) {
+    const box = el("div", { className: "task-list" });
+    let shown = 0;
+    const more = button("顯示更多", "ghost small load-more", () => { grow(shown + 100); });
+    const observer = new IntersectionObserver((seen) => { if (seen.some((entry) => entry.isIntersecting)) grow(shown + 100); }, { rootMargin: "600px" });
+    function grow(target) {
+      observer.disconnect();
+      box.append(...items.slice(shown, target).map(taskCard));
+      shown = Math.min(items.length, target);
+      drawn[part] = shown;
+      if (shown >= items.length) { more.remove(); return; }
+      box.append(more);
+      observer.observe(more);
+    }
+    grow(Math.max(100, drawn[part] || 0));
+    return box;
+  }
+
+  function draw() {
+    if (!page.keys.every((key) => entries.has(key))) return;
+    const all = page.keys.flatMap((key) => entries.get(key).items);
+    const shown = term ? all.filter((item) => page.searchable(item).some((value) => String(value || "").toLowerCase().includes(term))) : all;
+    // 日期近的排前面，沒有期限的放最後。
+    shown.sort((a, b) => (page.date(a) || "9999").localeCompare(page.date(b) || "9999") || (a.time || "").localeCompare(b.time || ""));
+    const active = shown.filter((item) => !page.isDone(item));
+    const done = shown.filter(page.isDone);
+    count.textContent = `共 ${shown.length} ${page.unit}`;
+    const nodes = [active.length ? rows(active, "active") : emptyState(term ? "找不到符合的內容" : done.length ? page.cleared : page.empty)];
+    if (done.length) {
+      const summary = el("summary", { text: `${page.finished}（${done.length}）` });
+      const box = el("details", { className: "task-finished" }, [summary]);
+      // 收著的時候不建卡片，打開才畫。
+      const fill = () => { if (!box.querySelector(".task-list")) box.append(rows(done, "done")); };
+      if (term || state.finishedOpen[page.name]) { box.open = true; fill(); }
+      summary.addEventListener("click", () => {
+        if (!box.open) fill();
+        if (!term) state.finishedOpen[page.name] = !box.open;
+      });
+      nodes.push(box);
+    }
+    list.replaceChildren(...nodes);
+  }
+
+  mountForm();
+  async function reload({ local = false } = {}) {
+    try {
+      await Promise.all(page.keys.map((key) => load(key, (entry) => { entries.set(key, entry); draw(); }, { local, isLive: () => list.isConnected, onStale: showStale })));
+    } catch (error) { list.replaceChildren(emptyState(formatError(error), button("再試一次", "button secondary", () => reload()))); }
+  }
+  const input = search.querySelector("input");
+  onSearchInput(input, () => { term = input.value.trim().toLowerCase(); draw(); });
   reloadPage = reload;
   await reload();
 }
+
+const renderTodos = (outlet) => renderTaskPage(outlet, TODO_PAGE);
+const renderGoals = (outlet) => renderTaskPage(outlet, GOAL_PAGE);
 
 const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
@@ -1220,6 +1317,9 @@ window.addEventListener("hashchange", () => {
   // 換頁後回來先看清單；存失敗留下的草稿仍會讓表單打開。
   state.workFormOpen = Boolean(drafts.works);
   state.workOpen = {};
+  state.todoFormOpen = Boolean(drafts.todos);
+  state.goalFormOpen = Boolean(drafts.goals);
+  state.finishedOpen = {};
   state.portfolioFormOpen = Boolean(drafts.portfolio);
   renderShell();
 });

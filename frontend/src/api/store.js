@@ -15,8 +15,8 @@ function pagePath(key, offset, limit) {
   return `${key}${key.includes("?") ? "&" : "?"}limit=${limit}&offset=${offset}`;
 }
 
-// 工作紀錄分類要算每一組的合計，一次讀完；其他清單分頁載入。
-const pageSize = (key) => (key.startsWith("/api/v1/works") ? 10000 : PAGE_SIZE);
+// 工作紀錄要算分組合計、待辦和目標要在畫面端搜尋與分出已完成，一次讀完；作品集分頁載入。
+const pageSize = (key) => (/^\/api\/v1\/(works|todos|goals)/.test(key) ? 10000 : PAGE_SIZE);
 
 const loadedCount = (key) => cache.get(key)?.items?.length ?? 0;
 
