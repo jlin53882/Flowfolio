@@ -247,7 +247,7 @@ test("作品集只使用日期不顯示時間", async ({ page }) => {
   await page.getByRole("button", { name: "＋ 新增作品" }).click();
   await expect(page.locator('[name="date"]')).toHaveCount(1);
   await expect(page.locator('[name="time"]')).toHaveCount(0);
-  await expect(page.locator(".portfolio-album small")).not.toContainText("12:00");
+  await expect(page.locator(".portfolio-album .portfolio-date")).not.toContainText("12:00");
 });
 
 test("工作紀錄可以選擇志工、演出、比賽或輸入自訂性質", async ({ page }) => {
