@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1",
     "lint:css": "stylelint \"src/**/*.css\"",
+    "perf": "node scripts/perf-interactions.mjs",
     "test:e2e": "playwright test"
   },
   "devDependencies": {
