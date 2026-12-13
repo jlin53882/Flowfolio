@@ -28,7 +28,8 @@ const COMPARE_CHUNK = 1024 * 1024;
 // 要拿掉失敗紀錄時不能只看檔名和大小，否則同名的另一張傳成功就把它洗掉了：內容要逐位元組相同。
 async function sameContent(a, b) {
   if (a === b) return true;
-  if (a.name !== b.name || a.size !== b.size) return false;
+  // 後端用內容去重，改了檔名仍是同一張。
+  if (a.size !== b.size) return false;
   try {
     // 影片可能有 2 GB：一次讀一段，不整支放進記憶體。
     for (let at = 0; at < a.size; at += COMPARE_CHUNK) {
@@ -57,6 +58,8 @@ async function alreadySolved(key, file) {
 
 function updateFailures(key, title, failed, succeeded, show) {
   const next = (reporting.get(key) || Promise.resolve()).then(async () => {
+    // 本批傳成功的也要先記下：同一批可能選到兩張一模一樣的照片。
+    solved.set(key, [...(solved.get(key) || []), ...succeeded]);
     const still = [];
     for (const item of failed) if (!await alreadySolved(key, item.file)) still.push(item);
     const settled = [...succeeded, ...still.map((item) => item.file)];
@@ -69,7 +72,6 @@ function updateFailures(key, title, failed, succeeded, show) {
     const left = [...(lastFailed.get(key) || []).filter((file) => !resolved.has(file)), ...still.map((item) => item.file)];
     if (left.length) lastFailed.set(key, left);
     else lastFailed.delete(key);
-    solved.set(key, [...(solved.get(key) || []), ...succeeded]);
     show({ key, title, failed: still, resolved });
   }).catch((error) => console.error(error)).then(() => {
     const count = running.get(key) - 1;

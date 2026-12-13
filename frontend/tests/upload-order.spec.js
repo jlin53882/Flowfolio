@@ -65,3 +65,15 @@ test("後來開始那批的失敗，也不蓋過較早那批先完成的成功",
   expect(reports[1].failed).toEqual([]);
   expect(failedBefore("gallery:2")).toBeUndefined();
 });
+
+test("同一批裡兩張一模一樣的照片，一張成功一張失敗時不列失敗", async () => {
+  const { pending, answer, file, reports, batch } = startServer("gallery:3");
+  const both = batch([file("x.png"), file("x.png")]);
+  await expect.poll(() => pending.length).toBe(2);
+  answer(pending[0], 201, ok);
+  answer(pending[1], 422, { error: { message: "內容不符" } });
+  await both;
+  await expect.poll(() => reports.length).toBe(1);
+  expect(reports[0].failed).toEqual([]);
+  expect(failedBefore("gallery:3")).toBeUndefined();
+});
