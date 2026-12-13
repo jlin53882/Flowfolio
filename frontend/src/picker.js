@@ -102,11 +102,10 @@ export function confirmFiles(h, options) {
 // 每個相簿／作品一份失敗清單：只重傳其中幾張時，其餘沒解決的仍留在清單上。
 const reports = new Map();
 
-/** 上傳後列出每一張沒成功的照片；按「關閉」才消失。succeeded 是這次傳成功的檔案。 */
-export function showFailures({ el, button }, { key, title, failed, succeeded = [] }) {
-  const resolved = new Set([...succeeded, ...failed.map((item) => item.file)].map((file) => fileKey(file.name, file.size)));
+/** 上傳後列出每一張沒成功的照片；按「關閉」才消失。resolved 是這次已經有結果的舊檔案。 */
+export function showFailures({ el, button }, { key, title, failed, resolved = new Set() }) {
   const previous = reports.get(key);
-  const items = [...(previous?.items || []).filter(({ file }) => !resolved.has(fileKey(file.name, file.size))), ...failed];
+  const items = [...(previous?.items || []).filter(({ file }) => !resolved.has(file)), ...failed];
   previous?.close();
   if (!items.length) return;
   const area = document.querySelector("#upload-area") || document.body.appendChild(el("div", { id: "upload-area" }));
@@ -114,7 +113,7 @@ export function showFailures({ el, button }, { key, title, failed, succeeded = [
   const thumbs = thumbnails(list);
   const panel = el("section", { className: "failure-report", "aria-label": `${title} 沒有上傳成功的照片` });
   const close = () => { thumbs.destroy(); panel.remove(); reports.delete(key); };
-  panel.append(el("div", { className: "failure-title" }, [el("strong", { text: `${title}：${items.length} ${items.some(({ file }) => isVideoFile(file)) ? "個" : "張"}沒有上傳成功` }), button("關閉", "button secondary small", close)]), list);
+  panel.append(el("div", { className: "failure-title" }, [el("strong", { text: `${title}：${items.length} ${items.some(({ file }) => isVideoFile(file)) ? "個" : "張"}${items.some((item) => item.unsure) ? "沒有確認" : "沒有"}上傳成功` }), button("關閉", "button secondary small", close)]), list);
   items.forEach(({ name, reason, file }) => {
     const thumb = el("span", { className: "failure-thumb" }, [el("img", { alt: "", decoding: "async" }), el("span", { className: "picker-badge bad", "aria-hidden": "true", text: "!" })]);
     list.append(el("li", {}, [thumb, el("span", { className: "failure-text" }, [el("strong", { text: name }), el("small", { text: reason })])]));

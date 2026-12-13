@@ -332,3 +332,22 @@ test("前一批失敗時，排隊中的下一批照常上傳，不會中途切�
   await expect(page.getByRole("button", { name: "儲存作品資訊", exact: true })).toHaveCount(0);
   expect(state.requests).toEqual(["乙.png"]);
 });
+
+test("同名同大小的另一張傳成功，不會把沒成功那張從清單拿掉", async ({ page }) => {
+  const state = await mockServer(page, TARGETS[1]);
+  const first = png("同名.png");
+  const other = { ...first, buffer: Buffer.from(first.buffer).reverse() };
+  state.fail["同名.png"] = 500;
+  await openAndUpload(page, TARGETS[1], [first]);
+  const rows = page.locator(".failure-report li");
+  await expect(rows).toHaveCount(1);
+  delete state.fail["同名.png"];
+  await page.getByRole("button", { name: "取消編輯" }).click();
+  await page.getByRole("button", { name: TARGETS[1].open }).click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "⬆ 上傳照片" }).first().click();
+  await (await chooser).setFiles([other]);
+  await page.getByRole("button", { name: "上傳 1 張", exact: true }).click();
+  await expect(toastWith(page, "已上傳 1 張照片")).toBeVisible();
+  await expect(rows).toHaveCount(1);
+});

@@ -13,6 +13,7 @@ from collections.abc import Iterable, Iterator
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from typing import BinaryIO
 
 from PIL import Image, ImageOps
 
@@ -38,9 +39,28 @@ LARGE_PIXELS = 64_000_000
 _large_decode = threading.Lock()
 
 
+def _needs_slot(source: BinaryIO | Path) -> bool:
+    """只讀檔頭判斷。WebP 一開檔就配置整張的緩衝區，所以一律算大圖。"""
+    try:
+        if isinstance(source, Path):
+            with source.open("rb") as handle:
+                head = handle.read(12)
+        else:
+            source.seek(0)
+            head = source.read(12)
+            source.seek(0)
+        if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+            return True
+        with Image.open(source, formats=("JPEG", "PNG")) as image:
+            return image.width * image.height > LARGE_PIXELS
+    except Exception:
+        return False  # 開不起來的檔案不會解碼，由呼叫端回報
+
+
 @contextmanager
-def decode_slot(size: tuple[int, int]) -> Iterator[None]:
-    if size[0] * size[1] <= LARGE_PIXELS:
+def decode_slot(source: BinaryIO | Path) -> Iterator[None]:
+    """呼叫端要在裡面才開圖，並在離開前放掉解碼出的物件。"""
+    if not _needs_slot(source):
         yield
         return
     with _large_decode:
@@ -77,31 +97,34 @@ def cancel_queued_variants() -> None:
         future.cancel()
 
 
+def _render(source: Path, targets: dict[str, Path]) -> None:
+    # 獨立成函式：回傳時解碼出的圖片就釋放，仍在名額內。
+    with Image.open(source, formats=IMAGE_FORMATS) as original:
+        largest = max(VARIANT_SIZES.values())
+        # JPEG 可直接以較低解析度解碼，大幅縮短大圖的處理時間。
+        original.draft("RGB", (largest, largest))
+        image = ImageOps.exif_transpose(original)
+        if image.mode not in ("RGB", "RGBA"):
+            image = image.convert("RGBA" if image.has_transparency_data else "RGB")
+        # 由大到小依序縮放，每一級沿用上一級結果。
+        for name, size in sorted(VARIANT_SIZES.items(), key=lambda row: -row[1]):
+            image.thumbnail((size, size))
+            temporary = targets[name].with_name(f".{uuid.uuid4().hex}.tmp")
+            try:
+                image.save(temporary, "WEBP", quality=80, method=2)
+                os.replace(temporary, targets[name])
+            finally:
+                temporary.unlink(missing_ok=True)
+
+
 def _make_variants(settings: Settings, media_id: str, source: Path) -> bool:
     if has_variants(settings, media_id):
         return True
     targets = {name: variant_path(settings, media_id, name) for name in VARIANT_SIZES}
     try:
         settings.thumbnail_dir.mkdir(parents=True, exist_ok=True)
-        with (
-            Image.open(source, formats=IMAGE_FORMATS) as original,
-            decode_slot(original.size),
-        ):
-            largest = max(VARIANT_SIZES.values())
-            # JPEG 可直接以較低解析度解碼，大幅縮短大圖的處理時間。
-            original.draft("RGB", (largest, largest))
-            image = ImageOps.exif_transpose(original)
-            if image.mode not in ("RGB", "RGBA"):
-                image = image.convert("RGBA" if image.has_transparency_data else "RGB")
-            # 由大到小依序縮放，每一級沿用上一級結果。
-            for name, size in sorted(VARIANT_SIZES.items(), key=lambda row: -row[1]):
-                image.thumbnail((size, size))
-                temporary = targets[name].with_name(f".{uuid.uuid4().hex}.tmp")
-                try:
-                    image.save(temporary, "WEBP", quality=80, method=2)
-                    os.replace(temporary, targets[name])
-                finally:
-                    temporary.unlink(missing_ok=True)
+        with decode_slot(source):
+            _render(source, targets)
     except Exception:
         logger.warning("無法產生縮圖：%s", media_id, exc_info=True)
         return False

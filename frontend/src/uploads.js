@@ -20,8 +20,20 @@ const queues = new Map();
 
 // 上次沒傳成功的檔案（依相簿／作品），重新選圖時在預覽上標出來。
 export const fileKey = (name, size) => `${name}/${size}`;
-const lastFailed = new Map();
-export const failedBefore = (key) => lastFailed.get(key);
+const lastFailed = new Map(); // key → 還沒成功的 File
+export const failedBefore = (key) => lastFailed.has(key) ? new Set(lastFailed.get(key).map((file) => fileKey(file.name, file.size))) : undefined;
+
+// 要拿掉失敗紀錄時不能只看檔名和大小，否則同名的另一張傳成功就把它洗掉了：內容要逐位元組相同。
+async function sameContent(a, b) {
+  if (a === b) return true;
+  if (a.name !== b.name || a.size !== b.size) return false;
+  try {
+    const [left, right] = await Promise.all([a, b].map(async (file) => new Uint8Array(await file.arrayBuffer())));
+    return left.every((byte, index) => byte === right[index]);
+  } catch {
+    return false; // 讀不到就當成不同，寧可留在清單上
+  }
+}
 
 const gigabytes = (bytes) => `${Number((bytes / 1024 ** 3).toFixed(1))} GB`;
 
@@ -117,16 +129,22 @@ async function runBatch({ key, url, picked, parallel, title, noun, helpers, onRe
   const { uploadProgress, toast, formatError, track } = helpers;
   const { files, invalid } = splitFiles(picked, video);
   // 沒成功的每一張（不合格、伺服器拒絕、整批中斷、還沒送出）都要能在清單上看到。
-  const report = (failed, succeeded) => {
-    const known = lastFailed.get(key) || new Set();
-    succeeded.forEach((file) => known.delete(fileKey(file.name, file.size)));
-    failed.forEach(({ file }) => known.add(fileKey(file.name, file.size)));
-    if (known.size) lastFailed.set(key, known);
+  const report = async (failed, succeeded) => {
+    const settled = [...succeeded, ...failed.map((item) => item.file)];
+    const resolved = new Set();
+    for (const old of lastFailed.get(key) || []) {
+      for (const file of settled) {
+        if (await sameContent(old, file)) { resolved.add(old); break; }
+      }
+    }
+    // 讀檔期間另一批可能已經更新過紀錄，所以用現在的清單來篩。
+    const left = [...(lastFailed.get(key) || []).filter((file) => !resolved.has(file)), ...failed.map((item) => item.file)];
+    if (left.length) lastFailed.set(key, left);
     else lastFailed.delete(key);
-    helpers.showFailures({ key, title, failed, succeeded });
+    helpers.showFailures({ key, title, failed, resolved });
   };
   if (!files.length) {
-    if (invalid.length) { toast(invalidMessage(invalid[0]), "error"); report(invalid, []); }
+    if (invalid.length) { toast(invalidMessage(invalid[0]), "error"); await report(invalid, []); }
     return { blocked: true };
   }
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0) || 1;
@@ -208,7 +226,7 @@ async function runBatch({ key, url, picked, parallel, title, noun, helpers, onRe
         waiting = false;
         if (error?.cause === "unconfirmed") unsure = file.name;
         if (controller.signal.aborted) {
-          if (error?.cause === "unconfirmed") unconfirmed.push({ file, name: file.name, reason: "不確定有沒有存入，請重新整理後查看" });
+          if (error?.cause === "unconfirmed") unconfirmed.push({ file, name: file.name, reason: "不確定有沒有存入，請重新整理後查看", unsure: true });
           cancelled = true; files.forEach((item, at) => { if (isVideoFile(item)) sentBytes[at] = item.size; }); refresh(); break; }
         rejected.push({ file, name: file.name, reason: error?.status ? formatError(error) : "連線中斷太久", video: true });
       }
@@ -234,7 +252,7 @@ async function runBatch({ key, url, picked, parallel, title, noun, helpers, onRe
   const outcome = { done, skipped, confirmed, videos, rejected, failure, cancelled, unsure, blocked: false };
   const { message, kind } = summarize(outcome, noun, formatError);
   toast(message, kind);
-  report([...rejected, ...interrupted, ...unsent, ...unconfirmed], succeeded);
+  await report([...rejected, ...interrupted, ...unsent, ...unconfirmed], succeeded);
   onChange?.(true);
   return outcome;
 }

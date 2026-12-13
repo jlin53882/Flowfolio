@@ -66,23 +66,27 @@ def _exif_date(image: Image.Image) -> date | None:
         return None
 
 
+def _verify(source: BinaryIO | Path) -> tuple[date | None, str]:
+    # 獨立成函式：回傳時解碼出的圖片就釋放，仍在解碼名額內。
+    with Image.open(source, formats=IMAGE_FORMATS) as image:
+        mime = FORMAT_TO_TYPE[image.format or ""]
+        # 沒有 EXIF 的 PNG，讀拍攝日期時就會整張解碼。
+        taken = _exif_date(image)
+    with Image.open(source, formats=IMAGE_FORMATS) as image:
+        if mime == "image/png":
+            image.verify()  # 逐段核對檢查碼，不必解碼
+        else:
+            # verify() 看不出 JPEG 沒傳完；用最低解析度解碼整個檔案，少用很多記憶體。
+            image.draft("RGB", (1, 1))
+            image.load()
+    return taken, mime
+
+
 def inspect_image(source: BinaryIO | Path) -> tuple[date | None, str]:
     """驗證圖片內容，回傳 EXIF 拍攝日期與實際格式（MIME）；不改動圖片本身。"""
     try:
-        with Image.open(source, formats=IMAGE_FORMATS) as image:
-            mime = FORMAT_TO_TYPE[image.format or ""]
-            size = image.size
-        with decode_slot(size):
-            # 沒有 EXIF 的 PNG，讀拍攝日期時就會整張解碼，所以也要在名額內。
-            with Image.open(source, formats=IMAGE_FORMATS) as image:
-                taken = _exif_date(image)
-            with Image.open(source, formats=IMAGE_FORMATS) as image:
-                if mime == "image/png":
-                    image.verify()  # 逐段核對檢查碼，不必解碼
-                else:
-                    # verify() 看不出 JPEG 沒傳完；用最低解析度解碼整個檔案，少用很多記憶體。
-                    image.draft("RGB", (1, 1))
-                    image.load()
+        with decode_slot(source):
+            taken, mime = _verify(source)
     except Image.DecompressionBombError as exc:
         raise DomainError("圖片像素數量過大，無法處理", 422, "media_dimensions") from exc
     except Exception as exc:

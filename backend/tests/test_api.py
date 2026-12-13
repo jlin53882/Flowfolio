@@ -448,11 +448,18 @@ def test_images_wider_than_8000px_are_accepted_but_bombs_are_not(client, monkeyp
 def test_only_one_very_large_image_is_decoded_at_a_time():
     from app.infrastructure import images
 
-    with images.decode_slot((100, 100)):
+    def picture(format, size):
+        data = io.BytesIO()
+        Image.new("L", size).save(data, format)
+        return data
+
+    with images.decode_slot(picture("PNG", (100, 100))):
         assert not images._large_decode.locked()
-    with images.decode_slot((10_000, 10_000)):
-        assert images._large_decode.locked()
-    assert not images._large_decode.locked()
+    # 大圖，以及任何尺寸的 WebP（開檔就配置緩衝區），都要拿名額。
+    for large in (picture("PNG", (8100, 8100)), picture("WEBP", (10, 10))):
+        with images.decode_slot(large):
+            assert images._large_decode.locked()
+        assert not images._large_decode.locked()
 
 
 def test_every_decode_of_a_very_large_upload_holds_the_slot(monkeypatch):
