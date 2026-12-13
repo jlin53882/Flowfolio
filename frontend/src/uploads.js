@@ -43,22 +43,22 @@ async function sameContent(a, b) {
 
 // 比對要讀檔，所以同一個相簿／作品的清單更新要排隊，舊的結果才不會蓋掉新的。
 const reporting = new Map();
-// 照片庫可以同時跑多批：較早開始的那批可能比較晚結束，它的失敗不能蓋掉後來那批的成功。
-let batchCount = 0;
+// 照片庫可以同時跑多批。重疊期間任何一批傳成功過的內容就已經在伺服器上，
+// 不管哪一批先開始、哪一批先結束，另一批的失敗都不算數。
 const running = new Map(); // key → 還沒回報完的批次數
-const solved = new Map(); // key → 這段期間傳成功的 { file, order }
+const solved = new Map(); // key → 這段期間傳成功的 File
 
-async function solvedLater(key, file, order) {
-  for (const entry of solved.get(key) || []) {
-    if (entry.order > order && await sameContent(entry.file, file)) return true;
+async function alreadySolved(key, file) {
+  for (const done of solved.get(key) || []) {
+    if (await sameContent(done, file)) return true;
   }
   return false;
 }
 
-function updateFailures(key, title, order, failed, succeeded, show) {
+function updateFailures(key, title, failed, succeeded, show) {
   const next = (reporting.get(key) || Promise.resolve()).then(async () => {
     const still = [];
-    for (const item of failed) if (!await solvedLater(key, item.file, order)) still.push(item);
+    for (const item of failed) if (!await alreadySolved(key, item.file)) still.push(item);
     const settled = [...succeeded, ...still.map((item) => item.file)];
     const resolved = new Set();
     for (const old of lastFailed.get(key) || []) {
@@ -69,7 +69,7 @@ function updateFailures(key, title, order, failed, succeeded, show) {
     const left = [...(lastFailed.get(key) || []).filter((file) => !resolved.has(file)), ...still.map((item) => item.file)];
     if (left.length) lastFailed.set(key, left);
     else lastFailed.delete(key);
-    solved.set(key, [...(solved.get(key) || []), ...succeeded.map((file) => ({ file, order }))]);
+    solved.set(key, [...(solved.get(key) || []), ...succeeded]);
     show({ key, title, failed: still, resolved });
   }).catch((error) => console.error(error)).then(() => {
     const count = running.get(key) - 1;
@@ -174,9 +174,8 @@ async function runBatch({ key, url, picked, parallel, title, noun, helpers, onRe
   const { uploadProgress, toast, formatError, track } = helpers;
   const { files, invalid } = splitFiles(picked, video);
   // 沒成功的每一張（不合格、伺服器拒絕、整批中斷、還沒送出）都要能在清單上看到。
-  const order = batchCount += 1;
   running.set(key, (running.get(key) || 0) + 1);
-  const report = (failed, succeeded) => updateFailures(key, title, order, failed, succeeded, helpers.showFailures);
+  const report = (failed, succeeded) => updateFailures(key, title, failed, succeeded, helpers.showFailures);
   if (!files.length) {
     if (invalid.length) toast(invalidMessage(invalid[0]), "error");
     report(invalid, []);
