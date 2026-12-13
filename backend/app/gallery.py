@@ -121,15 +121,17 @@ def rename_album(db: Session, album_id: str, name: str) -> dict[str, Any]:
 
 
 def delete_album(
-    db: Session, settings: Settings, album_id: str, expected_version: str | None = None
+    db: Session, settings: Settings, album_id: str, expected_version: str | None
 ) -> None:
-    """刪除相簿與全部照片；expected_version 是使用者看過的內容版本，和現況不同就不刪。"""
+    """刪除相簿與全部照片；expected_version 是使用者看過的內容版本，沒有提供或和現況不同就不刪。"""
     with _write_lock:
         album = get_album(db, album_id)
         rows = db.execute(
             select(Photo.id, Photo.storage_key).where(Photo.album_id == album_id)
         ).all()
-        if expected_version is not None and expected_version != album_version(db, album_id):
+        if expected_version is None:  # 更新前就開著的舊頁面
+            raise DomainError("頁面已更新，請重新整理後再刪除相簿", 409, "album_changed")
+        if expected_version != album_version(db, album_id):
             raise DomainError(
                 f"相簿內容剛才有變動，現在有 {len(rows)} 張照片，請重新確認",
                 409,

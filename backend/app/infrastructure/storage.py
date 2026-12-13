@@ -32,10 +32,15 @@ async def request_rejected_handler(_: Request, exc: RequestRejected) -> JSONResp
     )
 
 
-def has_free_space(directory: Path, needed: int = 0) -> bool:
-    # 目錄可能還沒建立，往上找到存在的那一層。
+def _existing(directory: Path) -> Path:
+    """目錄可能還沒建立，往上找到存在的那一層。"""
     while not directory.exists() and directory != directory.parent:
         directory = directory.parent
+    return directory
+
+
+def has_free_space(directory: Path, needed: int = 0) -> bool:
+    directory = _existing(directory)
     return shutil.disk_usage(directory).free - needed >= MIN_FREE_BYTES
 
 
@@ -44,9 +49,21 @@ def ensure_free_space(directory: Path, needed: int = 0) -> None:
         raise DomainError("磁碟空間不足，請先清出空間再試", 507, "storage_full")
 
 
-# 正在接收的每個上傳還會用到多少空間。所有上傳一起算，才不會各自檢查都通過、合起來卻塞滿磁碟。
+# 正在接收的每個上傳還會用到多少空間（暫存, 正式存檔）。
+# 所有上傳一起算，才不會各自檢查都通過、合起來卻塞滿磁碟。
 # 只在事件迴圈裡讀寫，不需要鎖。
-_reserved: dict[object, int] = {}
+_reserved: dict[object, tuple[int, int]] = {}
+
+
+def _uploads_fit() -> bool:
+    """上傳內容先暫存在系統暫存目錄，再複製到資料目錄；同一顆磁碟時要留兩份的空間。"""
+    temporary = _existing(Path(tempfile.gettempdir()))
+    media = _existing(get_settings().media_dir)
+    incoming = sum(row[0] for row in _reserved.values())
+    stored = sum(row[1] for row in _reserved.values())
+    if temporary.stat().st_dev == media.stat().st_dev:
+        return has_free_space(media, incoming + stored)
+    return has_free_space(temporary, incoming) and has_free_space(media, stored)
 
 
 class RequestGuard:
@@ -73,15 +90,13 @@ class RequestGuard:
                 if max(declared, received) > MAX_JSON_BYTES:
                     raise RequestRejected(413, "請求內容太大")
                 return
-            # 上傳內容先暫存在系統暫存目錄，再複製到資料目錄，所以要留兩份的空間。
-            _reserved[upload] = max(declared, received) * 2 - received
+            size = max(declared, received)
+            _reserved[upload] = (size - received, size)
             if received < next_check:
                 return
             next_check = received + CHECK_EVERY_BYTES
-            needed = sum(_reserved.values())
-            for directory in (Path(tempfile.gettempdir()), get_settings().media_dir):
-                if not has_free_space(directory, needed):
-                    raise RequestRejected(507, "磁碟空間不足，請先清出空間再試")
+            if not _uploads_fit():
+                raise RequestRejected(507, "磁碟空間不足，請先清出空間再試")
 
         async def guarded_receive():
             nonlocal received

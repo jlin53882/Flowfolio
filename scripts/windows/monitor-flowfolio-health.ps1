@@ -116,7 +116,9 @@ try {
         }
     }
 
-    if ((Get-FlowfolioStopMode -Path $StopFile) -eq "maintenance") {
+    if ($ExitCode) {
+        Write-Log "公開入口還沒確認關閉，本輪不做其他動作。" Yellow
+    } elseif ((Get-FlowfolioStopMode -Path $StopFile) -eq "maintenance") {
         Write-Log "維護模式中，不檢查也不啟動任何服務。" Yellow
     } elseif (Test-AllHealth) {
         Write-Log "本輪健康檢查通過。" Green

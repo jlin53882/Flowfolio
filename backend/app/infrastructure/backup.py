@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import shutil
 import sqlite3
@@ -19,6 +20,8 @@ from ..core.config import Settings
 from ..core.errors import DomainError
 from .files import media_lock
 from .storage import ensure_free_space
+
+logger = logging.getLogger(__name__)
 
 # 檔名時間是本機時間，含微秒；只有這種檔名會被自動清理，舊格式或手動放進來的檔案不動。
 BACKUP_NAME = re.compile(r"flowfolio-backup-(\d{8})-(\d{6})-(\d{6})(-incomplete)?\.zip")
@@ -64,7 +67,10 @@ def _prune(directory: Path, keep_days: int, newest: Path | None = None) -> None:
         keep.add(next(filter(_is_complete, paths), paths[0]))
     for path in (path for paths in earlier for path in paths):
         if path not in keep:
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:  # 唯讀或正被開啟：下次再清，不能因此不備份
+                logger.warning("過期的備份無法刪除：%s", path.name, exc_info=True)
 
 
 def _media_rows(database: sqlite3.Connection) -> list[tuple[str, int]]:

@@ -131,10 +131,15 @@ def run_legacy_import(
     report = _report_template(source, source_hash, dry_run)
     if payload["missing_categories"]:
         report["warnings"].append(f"來源缺少欄位：{', '.join(payload['missing_categories'])}")
-    # 以內容判斷匯入過沒有：修正來源檔案後重跑，只會補上沒成功的。
+    # 同一個來源檔案以內容判斷匯入過沒有：修正後重跑，只會補上沒成功的。
+    # 不同檔案裡一樣的紀錄可能是各自發生的，所以照樣匯入。
+    source = source.resolve()
+    runs = db.execute(select(LegacyImportRun.source_path, LegacyImportRun.source_sha256)).all()
+    versions = {digest for path, digest in runs if Path(path).resolve() == source}
     # 記次數是因為同一份來源裡可能真的有兩筆一模一樣的紀錄。
     done = select(LegacyImportItem.category, LegacyImportItem.content_sha256).where(
-        LegacyImportItem.status == "imported"
+        LegacyImportItem.status == "imported",
+        LegacyImportItem.source_sha256.in_(versions | {source_hash}),
     )
     imported = Counter((category, digest) for category, digest in db.execute(done))
     for category in LEGACY_CATEGORIES:

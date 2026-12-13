@@ -27,7 +27,7 @@ from app.infrastructure.files import media_lock, purge_marked_files
 from app.infrastructure.legacy_import import run_legacy_import
 from PIL import Image
 from sqlalchemy.orm import Session
-from test_gallery import make_album, png, upload
+from test_gallery import make_album, png, remove_album, upload
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
@@ -169,6 +169,28 @@ def test_parallel_uploads_share_the_free_space(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_temporary_and_media_on_different_disks_are_counted_separately(monkeypatch, tmp_path):
+    temporary, media = tmp_path / "c", tmp_path / "d"
+    temporary.mkdir()
+    media.mkdir()
+    real_stat = Path.stat
+    monkeypatch.setattr(storage.tempfile, "gettempdir", lambda: str(temporary))
+    monkeypatch.setattr(storage, "get_settings", lambda: SimpleNamespace(media_dir=media))
+    free = SimpleNamespace(free=storage.MIN_FREE_BYTES + 300)
+    monkeypatch.setattr(storage.shutil, "disk_usage", lambda _: free)
+    monkeypatch.setitem(storage._reserved, "test", (200, 200))
+    assert not storage._uploads_fit()
+    monkeypatch.setattr(
+        Path,
+        "stat",
+        lambda path, **options: SimpleNamespace(st_dev=path.name)
+        if path in (temporary, media)
+        else real_stat(path, **options),
+    )
+    monkeypatch.setattr(storage, "_existing", lambda path: path)
+    assert storage._uploads_fit()
+
+
 def test_photo_deleted_while_waiting_for_its_thumbnail(client, monkeypatch):
     album = make_album(client)
     photo = upload(client, album["id"], ("a.png", png(), "image/png")).json()["added"][0]
@@ -273,7 +295,7 @@ def test_album_deleted_during_upload_leaves_no_files(client, monkeypatch):
     real = gallery._commit_new_photos
 
     def delete_first(*args):
-        assert client.delete(f"/api/v1/gallery/albums/{album['id']}").status_code == 204
+        assert remove_album(client, album["id"]).status_code == 204
         return real(*args)
 
     monkeypatch.setattr(gallery, "_commit_new_photos", delete_first)
@@ -293,6 +315,7 @@ def test_album_delete_needs_the_current_content(client):
     # 張數相同，但換成了另一張：使用者沒看過，不可以刪。
     client.post("/api/v1/gallery/photos/delete", json={"ids": [first["id"]]})
     upload(client, album["id"], ("b.png", png("#fff"), "image/png"))
+    assert client.delete(path).status_code == 409
     stale = client.delete(path, params={"expected_version": seen})
     assert (stale.status_code, stale.json()["error"]["code"]) == (409, "album_changed")
     now = client.get(f"{path}/photos").json()
@@ -450,6 +473,24 @@ def test_backup_that_crosses_midnight_is_kept(client, monkeypatch):
     assert {path.name for path in settings.backup_dir.iterdir()} == {second} != {first}
 
 
+def test_expired_backup_that_cannot_be_deleted_does_not_stop_new_ones(client, monkeypatch):
+    directory = get_settings().backup_dir
+    directory.mkdir(parents=True)
+    names = [f"flowfolio-backup-20260101-{hour}0000-000001.zip" for hour in (10, 20)]
+    for name in names:
+        (directory / name).write_bytes(b"x")
+    real = Path.unlink
+
+    def locked(path, missing_ok=False):
+        if path.name == names[0]:
+            raise PermissionError("in use")
+        real(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    made = create_backup(get_settings())["archive_name"]
+    assert {path.name for path in directory.iterdir()} == {*names, made}
+
+
 def test_expired_backups_are_removed_even_when_the_disk_is_full(client, monkeypatch):
     directory = get_settings().backup_dir
     directory.mkdir(parents=True)
@@ -548,9 +589,10 @@ def test_legacy_import_keeps_good_rows_when_one_fails(client, tmp_path):
 
 
 def test_legacy_import_can_be_repeated_after_fixing_the_source(client, tmp_path):
-    def run(works):
+    def run(works, folder="a"):
+        (tmp_path / folder).mkdir(exist_ok=True)
         with Session(get_engine()) as db:
-            source = legacy_source(tmp_path, works=works)
+            source = legacy_source(tmp_path / folder, works=works)
             report = run_legacy_import(db, get_settings(), source, dry_run=False)
         return report["categories"]["works"]["imported"]
 
@@ -561,6 +603,8 @@ def test_legacy_import_can_be_repeated_after_fixing_the_source(client, tmp_path)
     assert run(fixed) == 0
     names = [row["name"] for row in client.get("/api/v1/works").json()]
     assert sorted(names) == sorted(["一", "一", "二", "新"])
+    # 另一份來源裡一樣的紀錄是另外發生的，照樣匯入。
+    assert run([{"name": "一"}, {"name": "丙"}], "b") == 2
 
 
 def test_legacy_import_skips_repeated_and_broken_images(client, tmp_path):

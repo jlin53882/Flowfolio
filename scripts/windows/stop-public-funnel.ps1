@@ -3,6 +3,9 @@ param(
     # 維護模式（例如還原備份）：健康監控也不會自動啟動本機服務，直到再次執行啟動腳本。
     [switch]$Maintenance,
 
+    # 沒有紀錄、也無法確認入口屬於 Flowfolio 時仍然關閉；請先用 tailscale funnel status 確認。
+    [switch]$Force,
+
     # 由健康監控呼叫：上次要求停止時沒能確認，再試一次。使用者已經重新啟動就不動作。
     [switch]$Retry
 )
@@ -55,15 +58,16 @@ foreach ($port in $owned.Keys) {
         }
         continue
     }
-    # 沒有紀錄證明是 Flowfolio 開的：本機 port 上若是別的程式在回應，就不能替它關掉。
-    if (-not $isRecorded -and (Test-FlowfolioPortIsForeign -LocalPort $FlowfolioSettings.Port)) {
-        throw "Funnel port $port 轉送到的程式不是 Flowfolio，沒有關閉。請執行 tailscale funnel status 確認。"
+    # 沒有紀錄證明是 Flowfolio 開的：要確認本機 port 上真的是 Flowfolio，才不會關掉別人的入口。
+    if (-not $isRecorded -and -not $Force -and -not (Test-FlowfolioIdentity -LocalPort $FlowfolioSettings.Port)) {
+        throw "找不到啟動紀錄，也無法確認 Funnel port $port 屬於 Flowfolio，所以沒有關閉，網站可能還是公開的。請執行 tailscale funnel status 確認；確定是 Flowfolio 的話，加上 -Force 再執行一次。"
     }
     Stop-FlowfolioFunnelPort -TailscalePath $TailscalePath -Port ([int]$port)
     $stopped += 1
 }
 Remove-Item -LiteralPath $FunnelStateFile -Force -ErrorAction SilentlyContinue
-if (Test-Path -LiteralPath $StopFile) {
+# 期間使用者可能重新啟動或改成維護模式，只確認自己處理的那個要求。
+if ((Get-FlowfolioStopMode -Path $StopFile) -eq $mode) {
     $mode | Set-Content -LiteralPath $StopFile -Encoding ASCII
 }
 if ($stopped) {

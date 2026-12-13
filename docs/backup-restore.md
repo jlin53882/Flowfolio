@@ -48,10 +48,10 @@ flowchart LR
    $restore = "D:\FlowfolioRestore"
    $manifest = Get-Content "$restore\manifest.json" -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
    $bad = @($manifest.files | Where-Object { (Get-FileHash -LiteralPath "$restore\$($_.path)" -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash -ne $_.sha256 })
-   $manifest.file_count; $bad.Count; @($manifest.missing_files).Count
+   $manifest.file_count; $bad.Count; if ($manifest.PSObject.Properties['missing_files']) { $manifest.missing_files.Count } else { '舊版備份，沒有記錄' }
    ```
 
-   有照片遺失時，`$manifest.missing_files` 會列出是哪些；可改用較早的完整備份。
+   有照片遺失時，`$manifest.missing_files` 會列出是哪些；可改用較早的完整備份。檔名含 `T` 與 `Z` 的舊版備份沒有這項記錄，請在第 5 步多看幾本相簿確認照片都在。
 
 5. 把 `.env` 的 `FLOWFOLIO_DATA_DIR` 改成新資料夾，**開一個新的 PowerShell 視窗**執行 `.\scripts\windows\start-prod.ps1`（先前自己設定的環境變數會優先於 `.env`）。確認畫面上的「資料目錄」是新資料夾，再到本機網站確認紀錄、相簿張數與照片都正確。
 6. 確認無誤後執行 `.\scripts\windows\start-public-funnel.ps1` 恢復公開，維護模式同時結束。有問題就把 `FLOWFOLIO_DATA_DIR` 改回原本的資料夾。

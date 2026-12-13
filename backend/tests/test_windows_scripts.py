@@ -195,6 +195,8 @@ def test_monitor_retries_an_unconfirmed_stop(project):
     assert project.run("stop-public-funnel.ps1").returncode == 1
     assert project.run("monitor-flowfolio-health.ps1", "-Once").returncode == 1
     assert project.public() == {"localhost:8443": project.port}
+    log = (project.reports / "health-monitor.log").read_text("utf-8-sig")
+    assert "健康檢查通過" not in log
     (project.bin / "broken").unlink()
     assert project.run("monitor-flowfolio-health.ps1", "-Once").returncode == 0
     assert project.public() == {}
@@ -205,9 +207,21 @@ def test_stop_without_state_leaves_another_program_alone(project):
     project.server.service = "something-else"
     assert project.run("stop-public-funnel.ps1").returncode == 1
     assert project.public() == {"localhost:8443": project.port}
+    # 那個程式暫停時也一樣：無法確認就不關，由使用者確認後加 -Force。
+    project.server.service, project.server.status = "", 502
+    assert project.run("stop-public-funnel.ps1").returncode == 1
     # Flowfolio 自己只是資料庫壞了（503）時，仍然要能停止公開。
     project.server.service, project.server.status = "flowfolio", 503
     assert project.run("stop-public-funnel.ps1").returncode == 0
+    assert project.public() == {}
+
+
+def test_stop_can_be_forced_when_nothing_answers(project):
+    project.funnel({"localhost:8443": entry(project.port)})
+    project.server.shutdown()
+    project.server.server_close()
+    assert project.run("stop-public-funnel.ps1").returncode == 1
+    assert project.run("stop-public-funnel.ps1", "-Force").returncode == 0
     assert project.public() == {}
 
 

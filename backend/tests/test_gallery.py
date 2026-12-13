@@ -27,6 +27,12 @@ def make_album(client, name="日常"):
     return created.json()
 
 
+def remove_album(client, album_id: str):
+    path = f"/api/v1/gallery/albums/{album_id}"
+    seen = client.get(f"{path}/photos").json()["version"]
+    return client.delete(path, params={"expected_version": seen})
+
+
 def upload(client, album_id, *files):
     return client.post(
         f"/api/v1/gallery/albums/{album_id}/photos",
@@ -52,7 +58,7 @@ def test_album_crud_and_unique_name(client):
     assert client.patch("/api/v1/gallery/albums/missing", json={"name": "x"}).status_code == 404
 
     assert [row["name"] for row in client.get("/api/v1/gallery/albums").json()] == ["美食", "旅行"]
-    assert client.delete(f"/api/v1/gallery/albums/{other['id']}").status_code == 204
+    assert remove_album(client, other["id"]).status_code == 204
     assert [row["name"] for row in client.get("/api/v1/gallery/albums").json()] == ["美食"]
 
 
@@ -174,7 +180,7 @@ def test_delete_album_removes_all_photos_and_files(client):
         client, album["id"], ("a.png", png(), "image/png"), ("b.png", png("#fff"), "image/png")
     ).json()["added"]
     client.get(added[0]["thumb_url"])
-    assert client.delete(f"/api/v1/gallery/albums/{album['id']}").status_code == 204
+    assert remove_album(client, album["id"]).status_code == 204
     settings = get_settings()
     assert not list((settings.media_dir / "gallery").rglob("*.png"))
     assert not list(settings.thumbnail_dir.glob("*.webp"))

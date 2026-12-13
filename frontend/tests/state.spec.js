@@ -220,11 +220,41 @@ test("選取一整天：還沒載入的照片會先載完", async ({ page }) => 
   state.onPhotos = (offset) => (offset && !release ? new Promise((resolve) => { release = () => resolve(false); }) : null);
   await openAlbum(page);
   await page.locator(".gallery-day-check").click();
-  await expect(page.getByText("已選 60 張")).toBeVisible();
+  await expect(page.getByText("已選 60 張，正在載入當天其餘照片")).toBeVisible();
+  await expect(page.getByRole("button", { name: "刪除選取" })).toBeDisabled();
   await expect.poll(() => Boolean(release)).toBe(true);
   release();
-  await expect(page.getByText("已選 130 張")).toBeVisible();
+  await expect(page.getByText("已選 130 張", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "刪除選取" })).toBeEnabled();
   await page.locator(".gallery-day-check").click();
+  await expect(page.getByText("已選 0 張")).toBeVisible();
+});
+
+test("選取一整天時，載入途中改變主意：不會又被選回來", async ({ page }) => {
+  const state = await mockGallery(page, photos(130));
+  let release;
+  state.onPhotos = (offset) => (offset && !release ? new Promise((resolve) => { release = () => resolve(false); }) : null);
+  await openAlbum(page);
+  await page.locator(".gallery-day-check").click();
+  await expect.poll(() => Boolean(release)).toBe(true);
+  await page.locator(".gallery-photo").first().click();
+  await expect(page.getByText("已選 59 張", { exact: true })).toBeVisible();
+  release();
+  await expect(page.locator(".gallery-photo")).not.toHaveCount(60);
+  await page.waitForTimeout(200);
+  await expect(page.getByText("已選 59 張", { exact: true })).toBeVisible();
+});
+
+test("刪除成功但重讀失敗：已刪的照片仍從畫面消失", async ({ page }) => {
+  const state = await mockGallery(page, photos(3));
+  await page.route("**/photos/delete", (route) => { state.onPhotos = () => true; return route.fulfill(body({ deleted: 1 })); });
+  await openAlbum(page);
+  await page.getByRole("button", { name: "選取", exact: true }).click();
+  await page.locator(".gallery-photo").first().click();
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "刪除選取" }).click();
+  await expect(toastWith(page, "已刪除 1 張照片")).toBeVisible();
+  await expect(page.locator(".gallery-photo")).toHaveCount(2);
   await expect(page.getByText("已選 0 張")).toBeVisible();
 });
 

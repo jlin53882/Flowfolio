@@ -218,8 +218,8 @@ function Test-FlowfolioHealth {
     }
 }
 
-# port 上有程式在回應，但不是 Flowfolio。沒有程式或沒有回應時回傳 $false。
-function Test-FlowfolioPortIsForeign {
+# 在本機 port 上回應的確實是 Flowfolio（資料庫壞掉、回 503 時也算）。
+function Test-FlowfolioIdentity {
     param(
         [Parameter(Mandatory = $true)]
         [int]$LocalPort
@@ -227,7 +227,7 @@ function Test-FlowfolioPortIsForeign {
 
     try {
         $body = Invoke-RestMethod -Uri "http://127.0.0.1:$LocalPort/health" -TimeoutSec 5
-        return ($body.service -ne "flowfolio")
+        return ($body.service -eq "flowfolio")
     } catch {
         $response = $_.Exception.Response
         if (-not $response) {
@@ -236,7 +236,7 @@ function Test-FlowfolioPortIsForeign {
         # Flowfolio 讀不到資料庫時回 503，內容仍然有 service。
         $reader = New-Object IO.StreamReader($response.GetResponseStream())
         try {
-            return ($reader.ReadToEnd() -notmatch '"service"\s*:\s*"flowfolio"')
+            return ($reader.ReadToEnd() -match '"service"\s*:\s*"flowfolio"')
         } finally {
             $reader.Dispose()
         }
