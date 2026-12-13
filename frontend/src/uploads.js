@@ -12,13 +12,18 @@ const FILE_REJECTED = [413, 422];
 const active = new Set();
 export const isUploading = (key) => active.has(key);
 
+// 上次沒傳成功的檔案（依相簿／作品），重新選圖時在預覽上標出來。
+export const fileKey = (name, size) => `${name}/${size}`;
+const lastFailed = new Map();
+export const failedBefore = (key) => lastFailed.get(key);
+
 // 送出前就能判斷的不合格檔案（和後端限制一致）。
 export function splitFiles(picked) {
   const files = [];
   const invalid = [];
   picked.forEach((file) => {
     if (PHOTO_TYPES.includes(file.type)) files.push(file);
-    else invalid.push({ name: file.name, reason: "不是 JPG、PNG 或 WebP 圖片（手機的 HEIC 格式需先轉成 JPG）" });
+    else invalid.push({ file, name: file.name, reason: "不是 JPG、PNG 或 WebP 圖片（手機的 HEIC 格式需先轉成 JPG）" });
   });
   return { files, invalid };
 }
@@ -51,18 +56,28 @@ function summarize({ done, skipped, rejected, failure }, noun, formatError) {
  * 上傳一批照片並顯示進度與結果。
  * key 用來查詢上傳中狀態；parallel 是同時傳幾張（要保留順序時給 1）；noun 是「相簿」或「作品」。
  * onResult 收到每一張成功的回應；onChange(finished) 在開始和結束時各呼叫一次，用來重畫畫面。
- * helpers 由 main.js 提供：uploadProgress、toast、formatError、track。
+ * helpers 由 main.js 提供：uploadProgress、toast、formatError、track、showFailures。
  */
 export async function uploadBatch({ key, url, picked, parallel, title, noun, helpers, onResult, onChange }) {
   const { uploadProgress, toast, formatError, track } = helpers;
   const { files, invalid } = splitFiles(picked);
+  // 沒成功的每一張（不合格、伺服器拒絕、整批中斷、還沒送出）都要能在清單上看到。
+  const report = (failed, succeeded) => {
+    const known = lastFailed.get(key) || new Set();
+    succeeded.forEach((file) => known.delete(fileKey(file.name, file.size)));
+    failed.forEach(({ file }) => known.add(fileKey(file.name, file.size)));
+    lastFailed.set(key, known);
+    helpers.showFailures({ key, title, failed });
+  };
   if (!files.length) {
-    if (invalid.length) toast(invalidMessage(invalid[0]), "error");
+    if (invalid.length) { toast(invalidMessage(invalid[0]), "error"); report(invalid, []); }
     return { blocked: true, done: 0, skipped: 0 };
   }
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0) || 1;
   const sentBytes = files.map(() => 0);
   const rejected = [...invalid];
+  const interrupted = [];
+  const succeeded = [];
   let done = 0;
   let skipped = 0;
   let finished = 0;
@@ -82,10 +97,12 @@ export async function uploadBatch({ key, url, picked, parallel, title, noun, hel
         // 重試才發現「已經有了」，代表是前一次其實傳成功了。
         if (result.skipped && !retried) skipped += 1;
         else done += 1;
+        succeeded.push(file);
         onResult?.(result);
       } catch (error) {
-        if (!FILE_REJECTED.includes(error?.status)) { failure = failure || error; continue; }
-        rejected.push({ name: file.name, reason: formatError(error) });
+        const item = { file, name: file.name, reason: formatError(error) };
+        if (!FILE_REJECTED.includes(error?.status)) { failure = failure || error; interrupted.push(item); continue; }
+        rejected.push(item);
       }
       finished += 1;
       sentBytes[index] = file.size;
@@ -103,9 +120,11 @@ export async function uploadBatch({ key, url, picked, parallel, title, noun, hel
     progress.close();
     active.delete(key);
   }
+  const unsent = files.slice(next).map((file) => ({ file, name: file.name, reason: "尚未送出（上傳中途停止）" }));
   const outcome = { done, skipped, rejected, failure, blocked: false };
   const { message, kind } = summarize(outcome, noun, formatError);
   toast(message, kind);
+  report([...rejected, ...interrupted, ...unsent], succeeded);
   onChange?.(true);
   return outcome;
 }

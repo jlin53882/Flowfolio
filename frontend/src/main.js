@@ -3,7 +3,8 @@ import { addItem, moveGoal, removeItem, updateItem } from "./api/changes.js";
 import { load, loadMore, mutate, prefetch, refreshSummaries } from "./api/store.js";
 import { dateText, duration, hours, money, monthOf, today } from "./utils/format.js";
 import { renderGallery } from "./gallery.js";
-import { PHOTO_TYPES, UPLOADING_TEXT, invalidMessage, isUploading, splitFiles, uploadBatch } from "./uploads.js";
+import { PHOTO_TYPES, UPLOADING_TEXT, failedBefore, invalidMessage, isUploading, splitFiles, uploadBatch } from "./uploads.js";
+import { confirmFiles, createPicker, showFailures } from "./picker.js";
 import "./styles/kai-font.css";
 import "./styles/main.css";
 
@@ -974,7 +975,11 @@ async function renderPortfolio(outlet) {
   outlet.replaceChildren(frame);
   // 目前打開的作品；null 代表顯示相簿格。
   let openId = null;
+  // 表單裡的選圖預覽；重畫表單時收掉舊的。
+  let picker = null;
   function mountForm() {
+    picker?.destroy();
+    picker = null;
     const editing = state.portfolioEditing;
     const open = Boolean(editing) || state.portfolioFormOpen;
     addButton.textContent = open && !editing ? "收起表單" : "＋ 新增作品";
@@ -990,22 +995,33 @@ async function renderPortfolio(outlet) {
     fileInput.accept = "image/jpeg,image/png,image/webp";
     if (draft?.files?.length) { const transfer = new DataTransfer(); draft.files.forEach((file) => transfer.items.add(file)); fileInput.files = transfer.files; }
     form.append(fileField);
+    const pickerSlot = el("div", { className: "picker-slot" });
+    form.append(pickerSlot);
+    const preview = () => {
+      picker?.destroy();
+      const files = [...fileInput.files];
+      picker = files.length ? createPicker(galleryHelpers, { files, existing: editing?.media, failed: editing ? failedBefore(`portfolio:${editing.id}`) : undefined }) : null;
+      pickerSlot.replaceChildren(...(picker ? [picker.node] : []));
+    };
+    fileInput.addEventListener("change", preview);
     const actions = el("div", { className: "form-actions" });
     actions.append(button(editing ? "儲存作品資訊" : "新增作品", "button primary", undefined, "submit"));
     if (editing) actions.append(button("取消編輯", "button secondary", () => { state.portfolioEditing = null; state.portfolioFormOpen = false; mountForm(); }));
     form.append(actions); next.append(form);
     trackDirty(form);
     formCard = mountCard(formCard, next);
+    if (fileInput.files.length) preview();
     const formError = el("p", { className: "form-error", role: "alert", hidden: true });
     const showFormError = (message) => { formError.textContent = message; formError.hidden = !message; };
     form.insertBefore(formError, actions);
     if (state.portfolioError) { showFormError(state.portfolioError); state.portfolioError = ""; }
     onSubmit(form, () => {
-      const files = [...fileInput.files];
+      const chosen = [...fileInput.files];
+      const files = picker ? picker.picked() : chosen;
       // 全部不合格才擋下；有合格的就照常建立，不合格的那幾張在上傳結束時說明。
-      const { files: valid, invalid } = splitFiles(files);
+      const { files: valid, invalid } = splitFiles(chosen);
       let problem = "";
-      if (files.length && !valid.length) problem = invalidMessage(invalid[0]);
+      if (chosen.length && !valid.length) problem = invalidMessage(invalid[0]);
       else if (editing && valid.length && isUploading(`portfolio:${editing.id}`)) problem = "這件作品的圖片還在上傳中，傳完再新增。";
       showFormError(problem);
       if (problem) return;
@@ -1038,10 +1054,12 @@ async function renderPortfolio(outlet) {
   const show = (id) => { openId = id; reload({ local: true }); window.scrollTo({ top: 0 }); };
   const addPhotos = (item) => {
     const input = el("input", { type: "file", accept: PHOTO_TYPES.join(","), multiple: "", hidden: "" });
-    input.addEventListener("change", () => {
-      const files = [...input.files];
+    input.addEventListener("change", async () => {
+      const chosen = [...input.files];
       input.remove();
-      if (files.length) uploadPhotos(item, files);
+      if (!chosen.length) return;
+      const files = await confirmFiles(galleryHelpers, { files: chosen, existing: item.media, failed: failedBefore(`portfolio:${item.id}`) });
+      if (files) uploadPhotos(item, files);
     });
     document.body.append(input);
     input.click();
@@ -1129,7 +1147,6 @@ function uploadProgress(title, totalBytes) {
 
 // 圖片在背景一張接一張上傳（作品集照送達順序排列，所以不並行），不擋其他操作。
 async function uploadPhotos(work, picked) {
-  let updated = null;
   const outcome = await uploadBatch({
     key: `portfolio:${work.id}`,
     url: `/api/v1/portfolio/${work.id}/media`,
@@ -1138,10 +1155,11 @@ async function uploadPhotos(work, picked) {
     title: work.project,
     noun: "作品",
     helpers: galleryHelpers,
-    onResult: (result) => { updated = result; },
     onChange: (finished) => { if (!finished) reloadPage({ local: true }); },
   });
   if (outcome.blocked) return;
+  // 上傳回應只帶新增的那張，整批傳完再讀一次完整的作品。
+  const updated = outcome.done ? await api(`/api/v1/portfolio/${work.id}`).catch(() => null) : null;
   if (updated) await mutate(updateItem("portfolio", work.id, updated), async () => updated, () => {});
   reloadPage();
   if (outcome.done || outcome.skipped) return;
@@ -1314,6 +1332,7 @@ function openImageViewer(media, index, options = {}) {
 // 照片庫放在 gallery.js，共用的畫面工具與「未完成工作」計數由這裡交給它。
 const galleryHelpers = {
   el, button, api, toast, formatError, emptyState, pageFrame, uploadProgress, openImageViewer, preloadImage,
+  showFailures: (report) => showFailures({ el, button }, report),
   async track(task) { unsaved += 1; try { return await task(); } finally { unsaved -= 1; } },
 };
 

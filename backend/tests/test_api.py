@@ -158,13 +158,13 @@ def test_portfolio_upload_is_id_based_and_validated(client):
         files={"files": ("cover.png", stream.getvalue(), "image/png")},
     )
     assert uploaded.status_code == 201
-    media_url = uploaded.json()["media"][0]["url"]
+    media_url = uploaded.json()["added"][0]["url"]
     media = client.get(media_url)
     assert media.status_code == 200
     assert media.headers["content-type"] == "image/png"
     assert "immutable" in media.headers["cache-control"]
 
-    item = uploaded.json()["media"][0]
+    item = uploaded.json()["added"][0]
     for name in ("thumb", "card", "view"):
         variant = client.get(item[f"{name}_url"])
         assert variant.status_code == 200
@@ -184,7 +184,7 @@ def test_media_variants_are_downscaled_and_fall_back_to_original(client):
     media = client.post(
         f"/api/v1/portfolio/{item_id}/media",
         files={"files": ("big.jpg", stream.getvalue(), "image/jpeg")},
-    ).json()["media"][0]
+    ).json()["added"][0]
     sizes = {"thumb": (160, 120), "card": (800, 600), "view": (1600, 1200)}
     for name, size in sizes.items():
         with Image.open(io.BytesIO(client.get(media[f"{name}_url"]).content)) as image:
@@ -266,10 +266,11 @@ def test_portfolio_media_keeps_upload_order(client):
     def upload(*names):
         # 內容要不同，否則會被當成重複圖片。
         files = [("files", (name, _png(name), "image/png")) for name in names]
-        return client.post(f"/api/v1/portfolio/{item_id}/media", files=files).json()["media"]
+        return client.post(f"/api/v1/portfolio/{item_id}/media", files=files).json()["added"]
 
     upload("c.png", "a.png")
-    media = upload("b.png", "d.png")
+    assert [row["original_name"] for row in upload("b.png", "d.png")] == ["b.png", "d.png"]
+    media = client.get(f"/api/v1/portfolio/{item_id}").json()["media"]
     assert [(row["original_name"], row["position"]) for row in media] == [
         ("c.png", 0),
         ("a.png", 1),
@@ -382,14 +383,16 @@ def test_portfolio_identical_image_is_stored_once_per_work(client):
     """斷線重試不能變兩張；不同作品可以各存一份。"""
     first, other = _work(client, "甲"), _work(client, "乙")
     one = _add(client, first, ("a.png", _png("a"))).json()
-    assert (len(one["media"]), one["skipped"]) == (1, 0)
+    assert (len(one["added"]), one["skipped"]) == (1, 0)
     again = _add(
         client, first, ("again.png", _png("a")), ("b.png", _png("b")), ("b2.png", _png("b"))
     )
     assert again.status_code == 201
     assert again.json()["skipped"] == 2
-    assert [row["original_name"] for row in again.json()["media"]] == ["a.png", "b.png"]
-    assert [row["position"] for row in again.json()["media"]] == [0, 1]
+    assert [row["original_name"] for row in again.json()["added"]] == ["b.png"]
+    media = client.get(f"/api/v1/portfolio/{first}").json()["media"]
+    assert [row["original_name"] for row in media] == ["a.png", "b.png"]
+    assert [row["position"] for row in media] == [0, 1]
     assert len(list((get_settings().media_dir / first).iterdir())) == 2
     assert _add(client, other, ("a.png", _png("a"))).json()["skipped"] == 0
 
@@ -417,3 +420,22 @@ def test_portfolio_batch_with_bad_file_still_stores_nothing(client):
     assert response.status_code == 422
     assert client.get("/api/v1/portfolio").json()[0]["media"] == []
     assert not list((get_settings().media_dir / item_id).glob("*"))
+
+
+def test_images_wider_than_8000px_are_accepted_but_bombs_are_not(client, monkeypatch):
+    stream = io.BytesIO()
+    Image.new("L", (9000, 10)).save(stream, format="PNG")
+    work = _work(client, "長圖")
+    assert _add(client, work, ("wide.png", stream.getvalue())).status_code == 201
+    album = client.post("/api/v1/gallery/albums", json={"name": "長圖"}).json()["id"]
+    part = [("files", ("wide.png", stream.getvalue(), "image/png"))]
+    assert client.post(f"/api/v1/gallery/albums/{album}/photos", files=part).status_code == 201
+
+    # Pillow 超過上限兩倍才拒絕；把上限調小，不用真的產生上億像素的檔案。
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    for response in (
+        _add(client, _work(client, "炸彈"), ("bomb.png", stream.getvalue())),
+        client.post(f"/api/v1/gallery/albums/{album}/photos", files=part),
+    ):
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "media_dimensions"

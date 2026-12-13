@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 import threading
@@ -16,6 +17,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from ..core.config import Settings
+from ..core.errors import DomainError
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +25,17 @@ logger = logging.getLogger(__name__)
 VARIANT_SIZES = {"view": 1600, "card": 800, "thumb": 160}
 
 _locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
+
+
+def verify_image(data: bytes) -> None:
+    """確認內容是完整可辨識的圖片。不限邊長，只保留 Pillow 的解壓縮炸彈保護。"""
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image.verify()
+    except Image.DecompressionBombError as exc:
+        raise DomainError("圖片像素數量過大，無法處理", 422, "media_dimensions") from exc
+    except Exception as exc:
+        raise DomainError("圖片內容無法驗證", 422, "invalid_media") from exc
 
 
 def variant_path(settings: Settings, media_id: str, variant: str) -> Path:

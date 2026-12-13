@@ -145,6 +145,7 @@ test("作品相簿內頁可以返回、直接上傳照片與刪除作品", async
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "⬆ 上傳照片" }).click();
   await (await chooser).setFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from("x") });
+  await page.getByRole("button", { name: "上傳 1 張", exact: true }).click();
   await expect.poll(() => uploads.length).toBe(1);
   await page.getByRole("button", { name: "返回作品集" }).click();
   await expect(page.locator(".page-header")).toBeVisible();

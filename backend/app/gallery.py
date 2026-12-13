@@ -25,7 +25,7 @@ from .core.config import Settings
 from .core.errors import DomainError
 from .db.models import Photo, PhotoAlbum
 from .infrastructure.files import has_identical_file
-from .infrastructure.images import remove_variants
+from .infrastructure.images import remove_variants, verify_image
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,6 @@ ALLOWED_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp
 # 有些用戶端（例如 iOS 捷徑）不會替檔案標明格式；這時改看檔案內容判斷。
 UNLABELED_TYPES = {None, "", "application/octet-stream"}
 FORMAT_TO_TYPE = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
-MAX_PIXELS = 8000
 MAX_FILES_PER_UPLOAD = 50
 COVER_COUNT = 6
 
@@ -181,12 +180,10 @@ def _exif_date(image: Image.Image) -> date | None:
 
 def _inspect_image(data: bytes, declared: str | None) -> tuple[date | None, str]:
     """驗證圖片內容，回傳 EXIF 拍攝日期與圖片格式（MIME）；不改動圖片本身。"""
+    verify_image(data)
     try:
+        # verify() 之後要重開才能讀 EXIF。
         with Image.open(io.BytesIO(data)) as image:
-            image.verify()
-        # verify() 之後要重開才能讀尺寸與 EXIF。
-        with Image.open(io.BytesIO(data)) as image:
-            width, height = image.size
             taken = _exif_date(image)
             sniffed = FORMAT_TO_TYPE.get(image.format or "")
     except Exception as exc:
@@ -194,8 +191,6 @@ def _inspect_image(data: bytes, declared: str | None) -> tuple[date | None, str]
     mime = declared if declared in ALLOWED_TYPES else sniffed
     if mime is None:
         raise DomainError("只接受 JPG、PNG 或 WebP 圖片", 422, "invalid_media_type")
-    if width > MAX_PIXELS or height > MAX_PIXELS:
-        raise DomainError("圖片尺寸不可超過 8000px", 422, "media_dimensions")
     return taken, mime
 
 

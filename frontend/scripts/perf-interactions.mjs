@@ -86,7 +86,7 @@ function api(method, path, query, body) {
   const [, resource, id, sub] = path.match(/\/api\/v1\/(\w+)(?:\/([^/]+))?(?:\/(\w+))?$/) || [];
   const rows = db[resource];
   if (!rows) return [];
-  if (method === "GET") return list(rows, query);
+  if (method === "GET") return id ? rows.find((item) => item.id === id) : list(rows, query);
   if (method === "DELETE") { db[resource] = rows.filter((row) => row.id !== id); return null; }
   if (method === "POST" && !id) {
     const row = { id: `n${(serial += 1)}`, completed: false, status: "active", progress_percent: 0, target_value: "1", progress_logs: [], media: [], notes: "", ...body };
@@ -94,7 +94,7 @@ function api(method, path, query, body) {
     return row;
   }
   const row = rows.find((item) => item.id === id);
-  if (sub === "media") { row.media = [...row.media, media(`m${(serial += 1)}`)]; return row; }
+  if (sub === "media") { const added = media(`m${(serial += 1)}`); row.media = [...row.media, added]; return { added: [added], skipped: 0 }; }
   if (sub === "progress") { row.status = body.current_value === "0" ? "active" : "completed"; row.progress_percent = row.status === "active" ? 0 : 100; row.completed_at = now; } else Object.assign(row, body);
   return row;
 }
@@ -317,13 +317,22 @@ async function scenario(page, viewport, origin) {
   const workChooser = page.waitForEvent("filechooser");
   await button("⬆ 上傳照片").click();
   const workPicker = await workChooser;
-  await measure("作品集：上傳 1 張", () => workPicker.setFiles({ name: "p.jpg", mimeType: "image/jpeg", buffer: images["/mock-img/view.jpg"] }), "$$('.gallery-photo').length === 33", "$('.upload-progress') || $('.portfolio-detail [role=\"status\"]')");
+  const many = range(220, (i) => ({ name: `many${i}.jpg`, mimeType: "image/jpeg", buffer: images["/mock-img/card.jpg"] }));
+  await measure("作品集：選 220 張出現預覽", () => workPicker.setFiles(many), "$$('.picker-tile').length === 220 && shown($('.picker-tile img'))", "$('.picker-dialog')");
+  await measure("作品集：預覽勾掉一張", click(page.locator(".picker-tile").first()), "$('.picker-tile').getAttribute('aria-pressed') === 'false'");
+  await measure("作品集：預覽捲到底", () => page.evaluate(() => { const grid = document.querySelector(".picker-grid"); grid.dispatchEvent(new Event("input", { bubbles: true })); grid.scrollTop = grid.scrollHeight; }), "shown($$('.picker-tile img').at(-1))");
+  await measure("作品集：預覽取消", click(button("取消")), "!$('dialog')");
+  const oneChooser = page.waitForEvent("filechooser");
+  await button("⬆ 上傳照片").click();
+  await (await oneChooser).setFiles({ name: "p.jpg", mimeType: "image/jpeg", buffer: images["/mock-img/view.jpg"] });
+  await measure("作品集：上傳 1 張", click(page.getByRole("button", { name: "上傳 1 張", exact: true })), "$$('.gallery-photo').length === 33", "$('.upload-progress') || $('.portfolio-detail [role=\"status\"]')");
   // 逐張上傳：三張依序送出，全部顯示出來才算完成。
   const moreChooser = page.waitForEvent("filechooser");
   await button("⬆ 上傳照片").click();
   const morePicker = await moreChooser;
   const morePhotos = [1, 2, 3].map((n) => ({ name: `q${n}.jpg`, mimeType: "image/jpeg", buffer: images["/mock-img/view.jpg"] }));
-  await measure("作品集：上傳 3 張", () => morePicker.setFiles(morePhotos), "$$('.gallery-photo').length === 36", "$('.upload-progress') || $('.portfolio-detail [role=\"status\"]')");
+  await morePicker.setFiles(morePhotos);
+  await measure("作品集：上傳 3 張", click(page.getByRole("button", { name: "上傳 3 張", exact: true })), "$$('.gallery-photo').length === 36", "$('.upload-progress') || $('.portfolio-detail [role=\"status\"]')");
   await measure("作品集：返回相簿格", click(button("返回作品集")), "$$('.portfolio-album').length === 4");
   await measure("作品集：搜尋", fill('.page-toolbar [name="search"]', "作品 2"), "$$('.portfolio-album').length === 1");
   await page.locator('.page-toolbar [name="search"]').fill("");

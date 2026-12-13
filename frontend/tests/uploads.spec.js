@@ -24,7 +24,8 @@ const TARGETS = [
     api: (path, state) => {
       const work = () => ({ id: "w1", date: "2026-11-01", project: "日常", category: "測試", content: "", media: state.stored });
       if (path === "/api/v1/portfolio") return { list: { items: [work()], total: 1 } };
-      if (path === "/api/v1/portfolio/w1/media") return { saved: (skipped) => ({ ...work(), skipped }) };
+      if (path === "/api/v1/portfolio/w1") return { list: work() };
+      if (path === "/api/v1/portfolio/w1/media") return { saved: (skipped) => ({ added: [], skipped }) };
       return null;
     },
   },
@@ -62,6 +63,8 @@ async function openAndUpload(page, target, files) {
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "⬆ 上傳照片" }).first().click();
   await (await chooser).setFiles(files);
+  // 作品集選完檔案先看預覽，按下確認才開始上傳。
+  if (target.parallel === 1) await page.getByRole("button", { name: /^上傳 \d+ 張$/ }).click();
 }
 
 const toastWith = (page, text) => page.locator(".toast", { hasText: text });
@@ -201,4 +204,58 @@ test("作品圖片一張都沒成功（伺服器故障）時切到編輯模式",
   await expect(page.locator(".form-error")).toContainText("作品資訊已儲存，但圖片沒有上傳成功：伺服器故障");
   await expect(page.getByRole("button", { name: "儲存作品資訊", exact: true })).toBeVisible();
   expect(state.requests).toEqual(["批次1.png"]);
+});
+
+test("失敗清單列出每一張（含尚未送出的），按關閉才消失；重選時標記", async ({ page }) => {
+  const state = await mockServer(page, TARGETS[1]);
+  state.fail["批次3.png"] = 500;
+  await openAndUpload(page, TARGETS[1], names(5).map(png));
+  const report = page.locator(".failure-report");
+  await expect(report).toContainText("3 張沒有上傳成功");
+  await expect(report.locator("li")).toHaveText([/批次3\.png伺服器故障/, /批次4\.png尚未送出/, /批次5\.png尚未送出/]);
+  await expect(page.locator(".toast")).toHaveCount(0, { timeout: 8000 });
+  await expect(report).toBeVisible();
+  await report.getByRole("button", { name: "關閉" }).click();
+  await expect(report).toHaveCount(0);
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "⬆ 上傳照片" }).first().click();
+  await (await chooser).setFiles(names(5).map(png));
+  await expect(page.locator(".picker-badge.bad")).toHaveCount(3);
+});
+
+test("已上傳過的照片打 ✓ 且預設不勾選，可手動加減", async ({ page }) => {
+  const state = await mockServer(page, TARGETS[1]);
+  state.stored.push({ ...picture("批次1.png", 0), size_bytes: Buffer.byteLength("批次1.png") });
+  await page.goto("/#/portfolio");
+  await page.getByRole("button", { name: TARGETS[1].open }).click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "⬆ 上傳照片" }).first().click();
+  await (await chooser).setFiles([...names(3).map(png), heic]);
+  const tiles = page.locator(".picker-tile");
+  await expect(tiles).toHaveCount(4);
+  await expect(tiles.nth(0)).toHaveAttribute("aria-pressed", "false");
+  await expect(tiles.nth(0).locator(".picker-badge.done")).toBeVisible();
+  await expect(tiles.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(tiles.nth(3)).toBeDisabled();
+  await expect(tiles.nth(3).locator(".picker-badge.bad")).toBeVisible();
+  await tiles.nth(2).click();
+  await page.getByRole("button", { name: "上傳 1 張", exact: true }).click();
+  await expect(toastWith(page, "已上傳 1 張，1 張沒有成功（p.heic：")).toBeVisible();
+  expect(state.requests).toEqual(["批次2.png"]);
+});
+
+test("新增作品的表單預覽可以取消勾選", async ({ page }) => {
+  const state = await mockServer(page, TARGETS[1]);
+  await page.route("**/api/v1/portfolio", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ id: "w1", date: "2026-11-01", project: "新的", category: "未分類", content: "", media: [] }) });
+  });
+  await page.goto("/#/portfolio");
+  await page.getByRole("button", { name: "＋ 新增作品" }).click();
+  await page.locator('[name="project"]').fill("新的");
+  await page.locator('[name="files"]').setInputFiles(names(3).map(png));
+  await page.locator(".picker-tile").nth(1).click();
+  await page.getByRole("button", { name: "新增作品", exact: true }).click();
+  await expect(toastWith(page, "已上傳 2 張照片")).toBeVisible();
+  expect(state.requests).toEqual(["批次1.png", "批次3.png"]);
 });

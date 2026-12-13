@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-import io
 import uuid
 from datetime import date
 from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, UploadFile
-from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from PIL import Image
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
@@ -18,7 +15,7 @@ from ..db.models import PortfolioMedia
 from ..db.session import get_db, get_engine
 from ..infrastructure.backup import create_backup
 from ..infrastructure.exports import quote_csv_bytes, quote_pdf_bytes, safe_filename
-from ..infrastructure.images import ensure_variants, remove_variants, variant_path
+from ..infrastructure.images import ensure_variants, remove_variants, variant_path, verify_image
 from ..schemas import (
     GoalCreate,
     GoalPatch,
@@ -63,6 +60,7 @@ from ..services import (
     list_quotes,
     list_todos,
     list_works,
+    media_to_dict,
     page_goals,
     page_portfolio,
     page_todos,
@@ -299,13 +297,14 @@ def edit_portfolio(item_id: str, payload: PortfolioPatch, db: Session = Depends(
 
 
 @router.post("/portfolio/{item_id}/media", status_code=201)
-async def add_portfolio_media(
+def add_portfolio_media(
     item_id: str,
     background: BackgroundTasks,
     files: list[UploadFile] = File(...),
     db: Session = Depends(get_db),
 ):
-    item = get_portfolio(db, item_id)
+    # 一般函式由 FastAPI 放到執行緒池執行：查詢、解碼驗證、寫檔都不會卡住事件迴圈。
+    item_id = get_portfolio(db, item_id).id
     settings = get_settings()
     settings.media_dir.mkdir(parents=True, exist_ok=True)
     created: list[Path] = []
@@ -315,17 +314,10 @@ async def add_portfolio_media(
         for file in files:
             if file.content_type not in allowed:
                 raise DomainError("只接受 JPG、PNG 或 WebP 圖片", 422, "invalid_media_type")
-            data = await file.read()
-            try:
-                with Image.open(io.BytesIO(data)) as image:
-                    image.verify()
-                    width, height = image.size
-            except Exception as exc:
-                raise DomainError("圖片內容無法驗證", 422, "invalid_media") from exc
-            if width > 8000 or height > 8000:
-                raise DomainError("圖片尺寸不可超過 8000px", 422, "media_dimensions")
+            data = file.file.read()
+            verify_image(data)
             media_id = str(uuid.uuid4())
-            storage_key = f"{item.id}/{media_id}{allowed[file.content_type]}"
+            storage_key = f"{item_id}/{media_id}{allowed[file.content_type]}"
             destination = settings.media_dir / storage_key
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
@@ -333,7 +325,7 @@ async def add_portfolio_media(
             rows.append(
                 PortfolioMedia(
                     id=media_id,
-                    portfolio_item_id=item.id,
+                    portfolio_item_id=item_id,
                     storage_key=storage_key,
                     original_name=Path(file.filename or "image").name,
                     mime_type=file.content_type,
@@ -341,7 +333,7 @@ async def add_portfolio_media(
                     missing=False,
                 )
             )
-        added = await run_in_threadpool(add_unique_media, db, settings.media_dir, item.id, rows)
+        added = add_unique_media(db, settings.media_dir, item_id, rows)
     except Exception:
         db.rollback()
         for path in created:
@@ -350,9 +342,8 @@ async def add_portfolio_media(
     for media in added:
         path = settings.media_dir / media.storage_key
         background.add_task(ensure_variants, settings, media.id, path)
-    result = portfolio_to_dict(get_portfolio(db, item.id))
-    result["skipped"] = len(rows) - len(added)
-    return result
+    # 只回這次新增的圖片：逐張上傳時每次都回整件作品，傳輸量會隨張數平方成長。
+    return {"added": [media_to_dict(media) for media in added], "skipped": len(rows) - len(added)}
 
 
 @router.delete("/portfolio/{item_id}", status_code=204)
