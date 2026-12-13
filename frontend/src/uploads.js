@@ -162,6 +162,7 @@ export async function uploadBatch({ key, url, picked, parallel, title, noun, hel
         onResult?.(result);
       } catch (error) {
         waiting = false;
+        if (error?.cause === "unconfirmed") rejected.push({ name: file.name, reason: "不確定有沒有存入，請重新整理相簿查看", video: true });
         if (controller.signal.aborted) { cancelled = true; files.forEach((item, at) => { if (isVideoFile(item)) sentBytes[at] = item.size; }); refresh(); break; }
         rejected.push({ name: file.name, reason: error?.status ? formatError(error) : "連線中斷太久", video: true });
       }

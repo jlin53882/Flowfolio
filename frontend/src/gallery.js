@@ -1,7 +1,7 @@
 // 照片庫：相簿格 → 依拍攝日期分組的照片牆。和作品集互相獨立，資料走 /api/v1/gallery。
 // 共用的畫面工具由 main.js 傳入（h），避免和 main.js 互相匯入；上傳流程和作品集共用 uploads.js。
 import { PHOTO_TYPES, isUploading, uploadBatch, uploadingText } from "./uploads.js";
-import { VIDEO_TYPES } from "./video-upload.js";
+import { VIDEO_TYPES, isVideoFile } from "./video-upload.js";
 
 const PAGE_SIZE = 60;
 const MAX_PAGE = 500;
@@ -24,6 +24,11 @@ const isVideo = (photo) => photo.kind === "video";
 const uploadLabel = () => (videoInfo?.available ? "⬆ 上傳照片／影片" : "⬆ 上傳照片");
 // 「3 張照片」；裡面有影片就改說「3 個項目」。
 const countText = (count, hasVideo) => (hasVideo ? `${count} 個項目` : `${count} 張照片`);
+// 刪除前分開列出照片和影片的數量：影片不在備份裡，要讓人看得出來有選到。
+function detailText(items) {
+  const videos = items.filter(isVideo).length;
+  return [items.length - videos && `${items.length - videos} 張照片`, videos && `${videos} 支影片`].filter(Boolean).join("、");
+}
 
 export function clockText(milliseconds) {
   const seconds = Math.round((milliseconds || 0) / 1000);
@@ -269,7 +274,7 @@ export async function renderGallery(outlet, h) {
       }
       groupByDay(photos).forEach((group) => {
         const ids = group.photos.map((photo) => photo.id);
-        const check = el("button", { className: "gallery-day-check", type: "button", "aria-label": `選取${dayLabel(group.date)}的全部照片`, text: "✓" });
+        const check = el("button", { className: "gallery-day-check", type: "button", "aria-label": `選取${dayLabel(group.date)}的全部項目`, text: "✓" });
         check.addEventListener("click", () => toggleDay(group.date));
         const day = el("div", { className: "gallery-day", dataset: { ids: ids.join(",") } }, [el("span", { text: dayLabel(group.date) }), check]);
         const grid = el("div", { className: "gallery-grid" });
@@ -351,8 +356,15 @@ export async function renderGallery(outlet, h) {
       }
     }
 
-    function uploadFiles(picked) {
+    async function readVideoInfo() {
+      videoInfo = await api(`${API}/video-upload`);
+      if (isLive(id)) frame.querySelectorAll("[data-upload]").forEach((node) => { node.textContent = uploadLabel(); });
+    }
+
+    async function uploadFiles(picked) {
       const target = album;
+      // 先前不能傳影片的連線，可能剛開了 Tailscale：再問一次，不用重新進相簿。
+      if (videoInfo?.available && !videoInfo.allowed && picked.some(isVideoFile)) await readVideoInfo().catch(() => {});
       return uploadBatch({
         key: `gallery:${target.id}`,
         url: `${API}/albums/${target.id}/photos`,
@@ -372,9 +384,10 @@ export async function renderGallery(outlet, h) {
 
     async function removePhotos() {
       const ids = [...selected];
-      const hasVideo = photos.some((photo) => isVideo(photo) && selected.has(photo.id));
+      const chosen = photos.filter((photo) => selected.has(photo.id));
+      const hasVideo = chosen.some(isVideo);
       const unit = hasVideo ? "個" : "張";
-      if (!ids.length || !confirm(`確定刪除 ${countText(ids.length, hasVideo)}？此動作無法復原。`)) return;
+      if (!ids.length || !confirm(`確定刪除 ${detailText(chosen)}？此動作無法復原。`)) return;
       let deleted = 0;
       try {
         await h.track(async () => {
@@ -445,10 +458,7 @@ export async function renderGallery(outlet, h) {
       if (finished) reload();
     };
     syncUploading();
-    api(`${API}/video-upload`).then((info) => {
-      videoInfo = info;
-      if (isLive(id)) frame.querySelectorAll("[data-upload]").forEach((node) => { node.textContent = uploadLabel(); });
-    }).catch(() => { /* 讀不到就先只收照片 */ });
+    readVideoInfo().catch(() => { /* 讀不到就先只收照片 */ });
     await reload();
   }
 

@@ -31,6 +31,7 @@ from starlette.requests import ClientDisconnect
 from .core.config import Settings
 from .core.errors import DomainError
 from .db.models import Photo
+from .db.session import get_engine
 from .gallery import album_to_dict, commit_new_photos, get_album, photo_to_dict
 from .infrastructure.files import discard_files
 from .infrastructure.images import request_variants
@@ -153,15 +154,23 @@ def cleanup_stale(settings: Settings) -> None:
             logger.warning("無法清除上傳暫存：%s", path.name, exc_info=True)
 
 
-def _check_space(db: Session, settings: Settings, size: int) -> None:
+def _check_space(db: Session, settings: Settings, size: int, resuming: str | None = None) -> None:
+    """名額、硬碟和總量夠不夠再收 size 這麼大的影片；resuming 是閒置後接著傳的上傳編號。"""
     now = time.time()
     sessions = _sessions(settings)
+    already = sum(row[2] for row in sessions if row[0] == resuming)
+    sessions = [row for row in sessions if row[0] != resuming]
     active = [row for row in sessions if now - row[3] < ACTIVE_SECONDS]
     if len(active) >= MAX_ACTIVE_UPLOADS:
         raise DomainError("同時上傳的影片太多，請等前面的傳完", 429, "video_busy")
     # 進行中的上傳要預留還沒寫入的部分。
     pending = sum(declared - received for _, declared, received, _ in active)
-    free = shutil.disk_usage(settings.upload_dir).free - pending - settings.video_min_free_bytes
+    free = (
+        shutil.disk_usage(settings.upload_dir).free
+        + already
+        - pending
+        - settings.video_min_free_bytes
+    )
     stored = db.scalar(select(func.sum(Photo.size_bytes)).where(Photo.kind == "video")) or 0
     staged = sum(
         declared if now - touched < ACTIVE_SECONDS else received
@@ -198,9 +207,14 @@ def create_upload(
     return {"upload_id": upload_id, "chunk_size": CHUNK_BYTES, "received": 0}
 
 
+def _all_received(meta: dict[str, Any]) -> bool:
+    """已經收齊並開始存入（或已存入）：暫存檔可能已經搬走，不能再看它的大小。"""
+    return "moving" in meta or "result" in meta
+
+
 def upload_status(settings: Settings, upload_id: str) -> dict[str, Any]:
     meta = _read_meta(settings, upload_id)
-    received = meta["size"] if "result" in meta else _received(settings, upload_id)
+    received = meta["size"] if _all_received(meta) else _received(settings, upload_id)
     return {"received": received, "size": meta["size"]}
 
 
@@ -212,20 +226,33 @@ def _write(path: Path, upload_id: str, token: object, data: bytes) -> None:
             stream.write(data)
 
 
+def _begin_chunk(settings: Settings, upload_id: str, offset: int, token: object) -> dict[str, Any]:
+    with _state_lock:
+        meta = _read_meta(settings, upload_id)
+        if _all_received(meta):
+            return meta
+        size = _received(settings, upload_id)
+        if offset != size:
+            raise DomainError(f"上傳位置不符，目前收到 {size} 位元組", 409, "upload_offset")
+        part = _part_path(settings, upload_id)
+        if part.is_file() and time.time() - part.stat().st_mtime >= ACTIVE_SECONDS:
+            # 閒置太久，原本預留的空間和名額已經讓給別人，要重新確認。
+            with Session(get_engine()) as db:
+                _check_space(db, settings, meta["size"], resuming=upload_id)
+            part.touch()
+        _writers[upload_id] = token
+        return meta
+
+
 async def append_chunk(
     settings: Settings, upload_id: str, offset: int, body: AsyncIterator[bytes]
 ) -> dict[str, int]:
     """把一段原始位元組接在暫存檔後面，邊收邊寫，不整段放進記憶體。"""
-    meta = _read_meta(settings, upload_id)
-    if "result" in meta:
+    token = object()
+    meta = await run_in_threadpool(_begin_chunk, settings, upload_id, offset, token)
+    if _all_received(meta):
         return {"received": meta["size"]}
     part = _part_path(settings, upload_id)
-    token = object()
-    with _state_lock:
-        size = _received(settings, upload_id)
-        if offset != size:
-            raise DomainError(f"上傳位置不符，目前收到 {size} 位元組", 409, "upload_offset")
-        _writers[upload_id] = token
     in_request = 0
     buffer = bytearray()
 
@@ -263,11 +290,54 @@ def _finished(db: Session, meta: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _record_result(settings: Settings, upload_id: str, meta: dict[str, Any], added: bool) -> None:
+    photo_id = meta.pop("moving")["photo_id"]
+    meta["result"] = {"photo_id": photo_id if added else None, "skipped": 0 if added else 1}
+    _write_meta(settings, upload_id, meta)
+
+
+def _undo_move(settings: Settings, upload_id: str, meta: dict[str, Any]) -> None:
+    """沒有寫進資料庫：把影片搬回暫存位置，重試時不必整支重傳。"""
+    moving = meta["moving"]
+    stored = settings.media_dir / moving["storage_key"]
+    if stored.is_file():
+        os.replace(stored, _part_path(settings, upload_id))
+    discard_files([settings.media_dir / moving["poster_key"]])
+    try:
+        stored.parent.rmdir()  # 相簿已被刪除時留下的空資料夾
+    except OSError:
+        pass
+    del meta["moving"]
+    _write_meta(settings, upload_id, meta)
+
+
+def _settle(db: Session, settings: Settings, upload_id: str, meta: dict[str, Any]) -> None:
+    """存入途中中斷過：以資料庫為準，有紀錄就算完成，沒有就搬回暫存位置。"""
+    if db.get(Photo, meta["moving"]["photo_id"]):
+        _record_result(settings, upload_id, meta, True)
+    else:
+        _undo_move(settings, upload_id, meta)
+
+
+def recover_interrupted(db: Session, settings: Settings) -> None:
+    """啟動時處理「影片已搬進媒體資料夾、還沒確定有沒有寫進資料庫」就中斷的上傳。"""
+    for path in settings.upload_dir.glob("*.json"):
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))
+            if "moving" not in meta:
+                continue
+            _settle(db, settings, path.stem, meta)
+        except (OSError, ValueError, KeyError):
+            logger.warning("無法復原中斷的影片上傳：%s", path.name, exc_info=True)
+
+
 def complete_upload(db: Session, settings: Settings, upload_id: str) -> dict[str, Any]:
     """驗證、取封面、查重、寫入資料庫。重複呼叫回傳同樣的結果（回應遺失時可安全重試）。"""
     _read_meta(settings, upload_id)  # 不存在的編號不用建立鎖
     with _complete_locks[upload_id]:
         meta = _read_meta(settings, upload_id)
+        if "moving" in meta:
+            _settle(db, settings, upload_id, meta)
         if "result" in meta:
             return _finished(db, meta)
         part = _part_path(settings, upload_id)
@@ -286,20 +356,24 @@ def complete_upload(db: Session, settings: Settings, upload_id: str) -> dict[str
         extension = Path(meta["filename"]).suffix.lower()
         storage_key = f"gallery/{album_id}/{photo_id}{extension}"
         poster_key = f"gallery/{album_id}/{photo_id}.poster.jpg"
-        destination = settings.media_dir / storage_key
         poster = settings.media_dir / poster_key
         # 封面先放暫存區：取封面要一段時間，期間相簿資料夾可能被清掉。
         staged_poster = settings.upload_dir / f"{upload_id}.poster.jpg"
-        moved = False
         try:
             extract_poster(settings, part, staged_poster, info)
+            # 從這裡開始不能取消；先記下要搬去哪裡，中途當機時下次啟動才搬得回來。
             with _state_lock:
                 _read_meta(settings, upload_id)  # 檢查期間已被取消就不再存入
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(staged_poster, poster)
-                os.replace(part, destination)
-                moved = True
+                meta["moving"] = {
+                    "photo_id": photo_id,
+                    "storage_key": storage_key,
+                    "poster_key": poster_key,
+                }
+                _write_meta(settings, upload_id, meta)
                 _writers.pop(upload_id, None)
+            poster.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(staged_poster, poster)
+            os.replace(part, settings.media_dir / storage_key)
             photo = Photo(
                 id=photo_id,
                 album_id=album_id,
@@ -316,17 +390,16 @@ def complete_upload(db: Session, settings: Settings, upload_id: str) -> dict[str
                 poster_key=poster_key,
             )
             added = commit_new_photos(db, settings, album_id, [photo])
-        except Exception:
+        except Exception as exc:
             db.rollback()
-            # 搬回暫存位置，使用者重試時不必整支重傳。
-            if moved:
-                os.replace(destination, part)
-            discard_files([poster, staged_poster])
-            if not _meta_path(settings, upload_id).is_file():  # 已取消：不留下影片
-                discard_files([part])
+            discard_files([staged_poster])
+            if "moving" in meta:
+                _undo_move(settings, upload_id, meta)
+            cancelled = not _meta_path(settings, upload_id).is_file()
+            if cancelled or getattr(exc, "code", None) == "album_not_found":
+                cancel_upload(settings, upload_id)
             raise
-        meta["result"] = {"photo_id": photo_id if added else None, "skipped": 0 if added else 1}
-        _write_meta(settings, upload_id, meta)
+        _record_result(settings, upload_id, meta, bool(added))
     if added:
         request_variants(settings, photo_id, poster)
     return _finished(db, meta)
@@ -335,6 +408,12 @@ def complete_upload(db: Session, settings: Settings, upload_id: str) -> dict[str
 def cancel_upload(settings: Settings, upload_id: str) -> None:
     meta = _meta_path(settings, upload_id)
     with _state_lock:
+        try:
+            state = _read_meta(settings, upload_id)
+        except DomainError:
+            state = {}
+        if "moving" in state or "result" in state:
+            raise DomainError("影片已經傳完，不能取消", 409, "upload_finishing")
         _writers.pop(upload_id, None)
         for path in (meta, meta.with_suffix(".part")):
             try:

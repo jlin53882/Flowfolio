@@ -355,5 +355,6 @@ def backup_data():
         "file_count": result["file_count"],
         "database_sha256": result["database_sha256"],
         "missing_count": missing,
+        "excluded_videos": result["excluded_videos"],
         "copy_failed": bool(result["copy_error"]),
     }

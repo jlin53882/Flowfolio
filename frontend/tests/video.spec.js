@@ -48,7 +48,7 @@ async function mockServer(page, { items = [], capability = {} } = {}) {
       return json({ upload_id: "u1", chunk_size: state.chunkSize, received: 0 }, 201);
     }
     if (path === "/video-uploads/u1" && method === "GET") { state.statusReads += 1; return json({ received: state.received, size: state.size }); }
-    if (path === "/video-uploads/u1" && method === "DELETE") { state.cancelled += 1; return route.fulfill({ status: 204 }); }
+    if (path === "/video-uploads/u1" && method === "DELETE") { state.cancelled += 1; if (state.cancelReply) return state.cancelReply(route, json); return route.fulfill({ status: 204 }); }
     if (path === "/video-uploads/u1" && method === "PUT") {
       const offset = Number(url.searchParams.get("offset"));
       state.puts.push(offset);
@@ -188,6 +188,49 @@ test("取消影片時，其他沒有成功的檔案照樣說明", async ({ page 
   await expect(page.locator(".upload-detail")).toContainText("已完成 1／2 個");
   await page.getByRole("button", { name: "取消影片" }).click();
   await expect(toastWith(page, "已取消影片上傳；已上傳 1 張，1 張沒有成功（c.heic：")).toBeVisible();
+});
+
+test("伺服器已存入才按取消：影片照實算成已上傳", async ({ page }) => {
+  const state = await mockServer(page);
+  state.silentCompletes = 1;
+  state.cancelReply = (_route, json) => json({ error: { code: "upload_finishing", message: "影片已經傳完，不能取消" } }, 409);
+  await openAlbum(page);
+  await choose(page, [mp4("b.mp4")]);
+  await expect.poll(() => state.completes).toBe(1);
+  await page.getByRole("button", { name: "取消影片" }).click();
+  await expect(toastWith(page, "已上傳 1 支影片")).toBeVisible();
+  await expect(page.locator(".gallery-duration")).toHaveCount(1);
+});
+
+test("完成途中斷線時取消：無法確認就說明，不假裝已取消", async ({ page }) => {
+  const state = await mockServer(page);
+  state.silentCompletes = 1;
+  state.cancelReply = (route) => route.abort("connectionreset");
+  await openAlbum(page);
+  await choose(page, [mp4("b.mp4")]);
+  await expect.poll(() => state.completes).toBe(1);
+  await page.getByRole("button", { name: "取消影片" }).click();
+  await expect(toastWith(page, "不確定有沒有存入，請重新整理相簿查看")).toBeVisible();
+});
+
+test("刪除選取時分開列出照片和影片數量", async ({ page }) => {
+  await mockServer(page, { items: [photo("p1"), video("v1"), photo("p2")] });
+  await openAlbum(page);
+  let asked = "";
+  page.on("dialog", (dialog) => { asked = dialog.message(); dialog.dismiss(); });
+  await page.getByRole("button", { name: /的全部項目$/ }).click();
+  await page.getByRole("button", { name: "刪除選取" }).click();
+  await expect.poll(() => asked).toContain("確定刪除 2 張照片、1 支影片？");
+});
+
+test("開了 Tailscale 之後不用重新進相簿就能傳影片", async ({ page }) => {
+  const state = await mockServer(page, { capability: { allowed: false } });
+  await openAlbum(page);
+  await choose(page, [mp4("b.mp4")]);
+  await expect(toastWith(page, "要開啟 Tailscale 才能上傳影片")).toBeVisible();
+  state.capability.allowed = true;
+  await choose(page, [mp4("b.mp4")]);
+  await expect(toastWith(page, "已上傳 1 支影片")).toBeVisible();
 });
 
 test("公開網路不能傳影片，但照片照常上傳", async ({ page }) => {

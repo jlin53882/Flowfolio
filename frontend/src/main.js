@@ -1147,7 +1147,7 @@ function uploadProgress(title, totalBytes) {
   return {
     addCancel(label, onCancel) {
       const cancel = el("button", { className: "upload-cancel", type: "button", text: label });
-      cancel.addEventListener("click", onCancel);
+      cancel.addEventListener("click", () => { cancel.disabled = true; cancel.textContent = "取消中…"; onCancel(); });
       node.append(cancel);
       return () => cancel.remove();
     },
@@ -1336,14 +1336,14 @@ function openImageViewer(media, index, options = {}) {
   // 有些瀏覽器解不出畫面只放得出聲音，不會丟錯誤。
   video.addEventListener("loadedmetadata", () => { if (!video.videoWidth) cannotPlay(false); });
 
-  function showVideo(item) {
+  function showVideo(item, startAt) {
     stopVideo();
     image.hidden = true;
     image.removeAttribute("src");
     delete image.dataset.loading;
     video.hidden = false;
     video.poster = viewUrl(item);
-    video.src = item.play_url;
+    video.src = startAt ? `${item.play_url}#t=${startAt}` : item.play_url;
   }
   // 大圖還沒到之前先顯示小圖，切換時畫面立刻有回應；到齊後預載前後兩張。
   function showImage(item) {
@@ -1364,11 +1364,11 @@ function openImageViewer(media, index, options = {}) {
     loader.addEventListener("load", finish, { once: true });
     loader.addEventListener("error", finish, { once: true });
   }
-  function show(position) {
+  function show(position, startAt = 0) {
     current = (position + media.length) % media.length;
     const item = media[current];
     notice.hidden = true;
-    if (isVideo(item)) showVideo(item);
+    if (isVideo(item)) showVideo(item, startAt);
     else showImage(item);
     image.alt = item.original_name;
     download.href = item.url;
@@ -1394,6 +1394,7 @@ function openImageViewer(media, index, options = {}) {
       remove.disabled = true;
       // 播放中的影片要先放掉，伺服器才刪得掉檔案。
       const playing = video.hasAttribute("src");
+      const playedTo = video.currentTime;
       stopVideo();
       let removed = false;
       try {
@@ -1401,7 +1402,7 @@ function openImageViewer(media, index, options = {}) {
         if (removed) dialog.close();
       } finally {
         remove.disabled = false;
-        if (!removed && playing) show(current);
+        if (!removed && playing) show(current, playedTo);
       }
     });
     actions.append(remove);

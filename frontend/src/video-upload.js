@@ -20,7 +20,7 @@ function limited(signal, milliseconds) {
   const controller = new AbortController();
   const stop = () => controller.abort();
   setTimeout(stop, milliseconds);
-  signal.addEventListener("abort", stop, { once: true });
+  signal?.addEventListener("abort", stop, { once: true });
   return controller.signal;
 }
 
@@ -65,6 +65,7 @@ export async function sendVideo(albumId, file, { onProgress, onWaiting, signal }
 
   const session = await patiently(() => api(`${API}/albums/${albumId}/video-uploads`, { method: "POST", body: { filename: file.name, size: file.size }, signal: limited(signal, REPLY_MS) }));
   const url = `${API}/video-uploads/${session.upload_id}`;
+  let finishing = false;
   try {
     let offset = 0;
     let inSync = true;
@@ -85,9 +86,21 @@ export async function sendVideo(albumId, file, { onProgress, onWaiting, signal }
       });
       onProgress(offset / file.size);
     }
+    finishing = true;
     // 伺服器端重複呼叫會回同樣結果，回應遺失時重送是安全的。
     return await patiently(() => api(`${url}/complete`, { method: "POST", signal: limited(signal, COMPLETE_MS) }));
   } catch (error) {
+    // 完成請求已送出才取消：影片可能已經存進相簿，要問過伺服器才知道取消有沒有成功。
+    if (finishing && signal.aborted) {
+      try {
+        await api(url, { method: "DELETE", signal: limited(null, REPLY_MS) });
+      } catch (reason) {
+        if (reason.code !== "upload_finishing") throw new Error("cancel unconfirmed", { cause: "unconfirmed" });
+        return await api(`${url}/complete`, { method: "POST", signal: limited(null, COMPLETE_MS) })
+          .catch(() => { throw new Error("cancel unconfirmed", { cause: "unconfirmed" }); });
+      }
+      throw error;
+    }
     api(url, { method: "DELETE" }).catch(() => { /* 傳不到就等伺服器一天後自己清 */ });
     throw error;
   }

@@ -23,7 +23,7 @@ from .db.session import get_engine
 from .infrastructure.files import adopt_old_markers, purge_marked_files
 from .infrastructure.images import backfill_variants, cancel_queued_variants
 from .infrastructure.storage import RequestGuard, RequestRejected, request_rejected_handler
-from .video_uploads import cleanup_stale
+from .video_uploads import cleanup_stale, recover_interrupted
 
 logger = logging.getLogger(__name__)
 PURGE_EVERY_SECONDS = 60
@@ -51,9 +51,10 @@ async def lifespan(_: FastAPI):
     settings.resolved_data_dir.mkdir(parents=True, exist_ok=True)
     settings.media_dir.mkdir(parents=True, exist_ok=True)
     upgrade_database()
-    cleanup_stale(settings)
     with Session(get_engine()) as db:
         adopt_old_markers(db, settings)
+        recover_interrupted(db, settings)
+        cleanup_stale(settings)
         media = [
             *db.execute(select(PortfolioMedia.id, PortfolioMedia.storage_key)).all(),
             # 影片的縮圖來源是封面圖，不是影片本身。

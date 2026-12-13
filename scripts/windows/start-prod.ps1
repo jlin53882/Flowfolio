@@ -20,6 +20,9 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "Flowfolio $($FlowfolioSettings.Environment) 正式服務將啟動於 http://$($FlowfolioSettings.LocalHost):$($FlowfolioSettings.Port)" -ForegroundColor Green
 Write-Host "資料目錄：$($FlowfolioSettings.DataDir)" -ForegroundColor Green
 "===== Flowfolio 正式服務啟動 $(Get-Date -Format o) =====" | Tee-Object -FilePath $ServerLog -Append
+# 記錄檔裡的中文檔名和錯誤訊息才不會變亂碼。
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$env:PYTHONUTF8 = "1"
 $ServerArguments = @("run", "uvicorn", "app.main:app", "--app-dir", "backend", "--host", $FlowfolioSettings.Host, "--port", $FlowfolioSettings.Port, "--workers", "1", "--log-level", "info", "--access-log")
 Invoke-FlowfolioNative -FilePath "uv" -Arguments $ServerArguments -LogFile $ServerLog
 $ServerExitCode = $LASTEXITCODE

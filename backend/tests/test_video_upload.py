@@ -13,10 +13,12 @@ import pytest
 from app import video_uploads
 from app.core.config import get_settings
 from app.core.errors import DomainError
+from app.db.session import get_engine
 from app.infrastructure import video as video_tools
 from app.video_uploads import append_chunk, cleanup_stale
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy.orm import Session
 from starlette.requests import ClientDisconnect
 
 pytestmark = pytest.mark.skipif(
@@ -293,6 +295,7 @@ def test_backup_leaves_videos_out_and_lists_them(video_client, clips):
     assert f"{folder}/{poster}" in names and f"{folder}/{video}" not in names
     assert manifest["excluded_videos"] == [{"path": f"{folder}/{video}", "size": len(clips["mp4"])}]
     assert manifest["missing_files"] == []
+    assert body["excluded_videos"] == manifest["excluded_videos"]
 
 
 def test_chunk_may_be_larger_than_the_json_limit(video_client):
@@ -324,9 +327,76 @@ def test_interrupted_while_checking_leaves_nothing(video_client, clips, monkeypa
     assert client.post(f"{API}/video-uploads/{upload_id}/complete").status_code == 404
     assert stored_files(album) == []
     monkeypatch.undo()
-    if interruption == "cancelled":
-        assert client.get(f"{API}/albums/{album}/photos").json()["total"] == 0
-        assert not list(get_settings().upload_dir.iterdir())
+    assert not list(get_settings().upload_dir.iterdir())
+
+
+def test_cancel_is_refused_once_the_video_is_being_stored(video_client, clips, monkeypatch):
+    # 已經開始存入才取消：不能回報取消成功，影片卻還是出現在相簿。
+    client = video_client
+    album = make_album(client)
+    data = clips["mp4"]
+    upload_id = start(client, album, "a.mp4", len(data)).json()["upload_id"]
+    put(client, upload_id, 0, data)
+    url = f"{API}/video-uploads/{upload_id}"
+    real = video_uploads.commit_new_photos
+    seen = []
+
+    def commit(*args):
+        seen.append(client.delete(url).json()["error"]["code"])
+        seen.append(client.get(url).json()["received"])
+        return real(*args)
+
+    monkeypatch.setattr(video_uploads, "commit_new_photos", commit)
+    assert client.post(f"{url}/complete").status_code == 201
+    assert seen == ["upload_finishing", len(data)]
+    assert client.delete(url).status_code == 409
+    assert client.get(f"{API}/albums/{album}/photos").json()["total"] == 1
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_restart_while_storing_is_recovered(video_client, clips, monkeypatch, committed):
+    client = video_client
+    album = make_album(client)
+    data = clips["mp4"]
+    upload_id = start(client, album, "a.mp4", len(data)).json()["upload_id"]
+    put(client, upload_id, 0, data)
+    url = f"{API}/video-uploads/{upload_id}"
+    real = video_uploads.commit_new_photos
+
+    class PowerLoss(BaseException):
+        pass
+
+    def crash(*args):
+        if committed:
+            real(*args)
+        raise PowerLoss
+
+    monkeypatch.setattr(video_uploads, "commit_new_photos", crash)
+    with Session(get_engine()) as db, pytest.raises(PowerLoss):
+        video_uploads.complete_upload(db, get_settings(), upload_id)
+    monkeypatch.undo()
+    with Session(get_engine()) as db:
+        video_uploads.recover_interrupted(db, get_settings())
+    assert len(stored_files(album)) == (2 if committed else 0)
+    assert client.get(url).json()["received"] == len(data)
+    assert client.post(f"{url}/complete").status_code == 201
+    assert client.get(f"{API}/albums/{album}/photos").json()["total"] == 1
+    assert len(stored_files(album)) == 2
+
+
+def test_resuming_after_a_long_pause_checks_the_quota_again(video_client, monkeypatch):
+    client = video_client
+    monkeypatch.setenv("FLOWFOLIO_VIDEO_QUOTA_BYTES", "1500")
+    get_settings.cache_clear()
+    album = make_album(client)
+    paused = start(client, album, "a.mp4", 1000).json()["upload_id"]
+    put(client, paused, 0, bytes(100))
+    idle = time.time() - video_uploads.ACTIVE_SECONDS - 5
+    os.utime(get_settings().upload_dir / f"{paused}.part", (idle, idle))
+    other = start(client, album, "b.mp4", 1000).json()["upload_id"]
+    assert put(client, paused, 100, bytes(100)).status_code == 507
+    assert client.delete(f"{API}/video-uploads/{other}").status_code == 204
+    assert put(client, paused, 100, bytes(100)).json() == {"received": 200}
 
 
 def test_missing_ffmpeg_disables_video_upload(monkeypatch, tmp_path, roomy, client):

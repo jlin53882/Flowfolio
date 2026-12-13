@@ -303,3 +303,18 @@ def test_native_stderr_does_not_stop_scripts_but_exit_code_does(project):
     assert ok.returncode == 0 and ok.stdout.count(b"done") == 2
     failed = project.powershell("-Command", f"$env:UV_EXIT=1; & '{path}\\start-prod.ps1'")
     assert failed.returncode == 1
+
+
+def test_video_backup_fails_when_the_data_folder_is_wrong(project):
+    # 資料目錄設錯時找不到影片，不能回報備份成功。
+    target = project.root / "copy"
+    missing = project.run("backup-videos.ps1", "-Destination", str(target))
+    assert missing.returncode != 0 and not target.exists()
+
+    album = project.root / "data" / "media" / "gallery" / "a1"
+    album.mkdir(parents=True)
+    (project.root / "data" / "flowfolio.db").write_bytes(b"")
+    (album / "v.mp4").write_bytes(b"video")
+    (album / "p.jpg").write_bytes(b"photo")
+    assert project.run("backup-videos.ps1", "-Destination", str(target)).returncode == 0
+    assert [path.name for path in target.rglob("*.*")] == ["v.mp4"]

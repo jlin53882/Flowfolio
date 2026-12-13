@@ -65,10 +65,16 @@ flowchart LR
 
    有照片遺失時，`$manifest.missing_files` 會列出是哪些；可改用較早的完整備份。檔名含 `T` 與 `Z` 的舊版備份沒有這項記錄，請在第 6 步多看幾本相簿確認照片都在。
 
-5. 有影片時，把影片備份資料夾的內容複製到 `$restore\media\gallery\`，再執行下面這行；列出來的就是還缺的影片，沒有輸出代表齊全：
+5. 有影片時，執行下面的指令，只從影片備份資料夾取回這份備份清單裡的影片（之前刪掉的不會跑回來）。列出來的是還缺的影片，沒有輸出代表齊全：
 
    ```powershell
-   $manifest.excluded_videos | Where-Object { (Get-Item -LiteralPath "$restore\$($_.path)" -ErrorAction SilentlyContinue).Length -ne $_.size }
+   $videos = "D:\Flowfolio-videos"
+   foreach ($item in $manifest.excluded_videos) {
+       $target = Join-Path $restore $item.path
+       New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
+       Copy-Item -LiteralPath (Join-Path $videos ($item.path -replace '^media/gallery/', '')) -Destination $target -ErrorAction SilentlyContinue
+       if ((Get-Item -LiteralPath $target -ErrorAction SilentlyContinue).Length -ne $item.size) { $item.path }
+   }
    ```
 
 6. 把 `.env` 的 `FLOWFOLIO_DATA_DIR` 改成新資料夾，**開一個新的 PowerShell 視窗**執行 `.\scripts\windows\start-prod.ps1`（先前自己設定的環境變數會優先於 `.env`）。確認畫面上的「資料目錄」是新資料夾，再到本機網站確認紀錄、相簿張數與照片都正確。

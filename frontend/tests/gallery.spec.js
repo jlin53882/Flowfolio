@@ -242,7 +242,7 @@ test("選取模式可整天全選並刪除，取消確認則不刪", async ({ pa
   // 選取模式下點照片是勾選，不會開大圖。
   await page.locator(".gallery-photo").nth(2).click();
   await expect(page.locator(".image-dialog")).toHaveCount(0);
-  await page.getByRole("button", { name: "選取2020年10月12日 週一的全部照片" }).click();
+  await page.getByRole("button", { name: "選取2020年10月12日 週一的全部項目" }).click();
   await expect(page.locator(".gallery-selection")).toContainText("已選 3 張");
 
   page.once("dialog", (dialog) => dialog.dismiss());

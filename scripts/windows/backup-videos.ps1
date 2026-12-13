@@ -10,6 +10,10 @@ $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 . (Join-Path $PSScriptRoot "flowfolio-env.ps1")
 $FlowfolioSettings = Get-FlowfolioSettings -Root $Root
 
+# 資料目錄設錯時不能當成「沒有影片」而回報成功。
+if (-not (Test-Path -LiteralPath (Join-Path $FlowfolioSettings.DataDir "flowfolio.db") -PathType Leaf)) {
+    throw "找不到資料庫，影片沒有備份。請確認 .env 的 FLOWFOLIO_DATA_DIR：$($FlowfolioSettings.DataDir)"
+}
 $Source = Join-Path $FlowfolioSettings.DataDir "media\gallery"
 if (-not (Test-Path -LiteralPath $Source -PathType Container)) {
     Write-Host "照片庫還沒有任何檔案，不需要複製。"
