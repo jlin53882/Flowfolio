@@ -53,7 +53,7 @@ def _needs_slot(source: BinaryIO | Path) -> bool:
             return True
         with Image.open(source, formats=("JPEG", "PNG")) as image:
             return image.width * image.height > LARGE_PIXELS
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False  # 開不起來的檔案不會解碼，由呼叫端回報
 
 

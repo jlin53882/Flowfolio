@@ -10,6 +10,8 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 # 單筆收入上限（10 億）。沒有上限時一筆超大金額會讓加總溢位，整個清單都讀不出來。
 MAX_INCOME = 1_000_000_000
 MAX_HOURS = 10_000
+# 紀錄 ID 是 UUID 字串。
+ID_LENGTH = 36
 
 
 def _check_time(value: str | None) -> str | None:
@@ -34,7 +36,7 @@ class WorkCreate(StrictModel):
     income: Decimal = Field(default=Decimal("0"), ge=0, le=MAX_INCOME)
     hours: Decimal = Field(default=Decimal("0"), ge=0, le=MAX_HOURS)
     notes: str = Field(default="", max_length=5000)
-    quote_id: str | None = None
+    quote_id: str | None = Field(default=None, max_length=ID_LENGTH)
     completed: bool = False
 
 
@@ -47,7 +49,7 @@ class WorkPatch(StrictModel):
     income: Decimal | None = Field(default=None, ge=0, le=MAX_INCOME)
     hours: Decimal | None = Field(default=None, ge=0, le=MAX_HOURS)
     notes: str | None = Field(default=None, max_length=5000)
-    quote_id: str | None = None
+    quote_id: str | None = Field(default=None, max_length=ID_LENGTH)
     completed: bool | None = None
 
 
@@ -157,7 +159,7 @@ class AlbumWrite(StrictModel):
 
 
 class PhotoDelete(StrictModel):
-    ids: list[str] = Field(min_length=1, max_length=500)
+    ids: list[Annotated[str, Field(max_length=ID_LENGTH)]] = Field(min_length=1, max_length=500)
 
 
 class VideoUploadCreate(StrictModel):

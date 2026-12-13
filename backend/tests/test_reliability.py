@@ -136,8 +136,11 @@ def test_truncated_image_is_rejected(client, image_format):
     assert upload(client, album["id"], ("ok", data, mime)).status_code == 201
 
 
-def test_parallel_uploads_share_the_free_space(monkeypatch):
+def test_parallel_uploads_share_the_free_space(monkeypatch, tmp_path):
     """兩個上傳各自都放得下、合起來放不下：後到的要在收檔案之前就拒絕。"""
+    # 資料目錄放在暫存目錄旁，兩者一定在同一顆磁碟（CI 的工作目錄和暫存目錄不同磁碟）。
+    monkeypatch.setenv("FLOWFOLIO_DATA_DIR", str(tmp_path / "data"))
+    get_settings.cache_clear()
     free = storage.MIN_FREE_BYTES + 250
     monkeypatch.setattr(storage.shutil, "disk_usage", lambda _: SimpleNamespace(free=free))
     headers = [(b"content-type", b"multipart/form-data"), (b"content-length", b"100")]

@@ -70,12 +70,12 @@ def _pdf_font(settings: Settings) -> str:
             try:
                 pdfmetrics.registerFont(TTFont("FlowfolioCJK", str(font_path)))
                 return "FlowfolioCJK"
-            except Exception:
+            except Exception:  # noqa: BLE001, S110 - 字型檔壞掉就改用內建字型
                 pass
     try:
         pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
         return "STSong-Light"
-    except Exception:
+    except Exception:  # noqa: BLE001 - 沒有 CJK 字型仍要能匯出
         return "Helvetica"
 
 

@@ -34,5 +34,6 @@ line-length = 100
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP"]
+# ASYNC：非同步函式裡的阻塞呼叫；BLE、S110：吞掉錯誤；S602：經過 shell。見 docs/review-lessons.md。
+select = ["E", "F", "I", "UP", "ASYNC", "BLE", "S110", "S602"]
 

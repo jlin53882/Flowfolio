@@ -26,6 +26,9 @@ def preview_engine(database_path: Path):
 
 
 def main() -> int:
+    # CI 之類的英文主控台印不出中文；印不出的字換成 ?，不讓匯入中途失敗。
+    sys.stdout.reconfigure(errors="replace")
+    sys.stderr.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(description="Flowfolio 舊 JSON 與圖片安全匯入工具")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="只產生報告，不寫入資料庫或媒體目錄")

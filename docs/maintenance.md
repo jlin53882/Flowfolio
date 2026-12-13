@@ -14,6 +14,7 @@ flowchart LR
 
 ## 每次變更
 
+- 改功能前先看 [review-lessons.md](review-lessons.md)（自動檢查抓不到的教訓）；自動檢查在 `backend/tests/test_guards.py`。
 - 新功能同時更新 schema、service、前端、測試與文件。
 - 先執行測試與 build，再提交 Git；不要提交 `data`、`backups`、圖片、`.env` 或匯出檔。
 - Alembic schema 變更先寫 migration，再備份與升級。
