@@ -1,6 +1,6 @@
 # 日常照片庫：影片上傳設計
 
-日期：2026-12-13　狀態：**階段 1–3 已依建議值實作**（尚未部署到正式服務），見第 10 節。畫面範本：[video-upload/mockup.html](video-upload/mockup.html)。以下第 1–9 節是實作前寫的。
+日期：2026-12-13　狀態：**階段 1–3 已依建議值實作，2026-12-13 部署到正式服務**，見第 10 節。畫面範本：[video-upload/mockup.html](video-upload/mockup.html)。以下第 1–9 節是實作前寫的。
 
 ## 1. 要您決定的事
 
@@ -210,7 +210,7 @@ Tailscale Serve 對 tailnet 來的請求會加 `Tailscale-User-Login` 標頭，F
 尚未驗證：
 
 - iPhone、Android 實機（第 3 節）；鎖屏或切到背景時的行為。
-- 手機經 Tailscale Serve 連線時，身分標頭是否如預期出現。
-- 正式服務的執行環境找不找得到 ffmpeg（找不到時用 `FLOWFOLIO_FFMPEG_PATH` 指定）。
-- ffmpeg 還沒升級。
+- 手機上的身分標頭（從本機經 Tailscale 網址與公開 Funnel 實測：前者可上傳、後者不可）。
 - 這台電腦目前只有一顆硬碟，影片沒有第二份。
+
+部署時：ffmpeg 由 8.1 升到 9.1；升級後資料夾改名，`start-prod.ps1` 啟動時會重讀系統 PATH。資料庫升到 0006，升版前後筆數一致。
