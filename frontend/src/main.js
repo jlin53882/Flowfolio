@@ -1077,15 +1077,48 @@ async function renderPortfolio(outlet) {
   await reload();
 }
 
+// 上傳期間不讓手機自動鎖屏（iPhone 鎖屏會中斷上傳）。不支援或被拒絕就照常上傳。
+let uploadsRunning = 0;
+let screenLock = null;
+async function holdScreen() {
+  if (!uploadsRunning || screenLock || document.visibilityState !== "visible") return;
+  try {
+    const lock = await navigator.wakeLock?.request("screen");
+    if (!lock) return;
+    if (!uploadsRunning || screenLock) { lock.release(); return; }
+    screenLock = lock;
+    lock.addEventListener("release", () => { if (screenLock === lock) screenLock = null; });
+  } catch { /* 省電模式等情況會拒絕 */ }
+}
+// 切到別的畫面時系統會收回鎖定，回來要重新取得。
+document.addEventListener("visibilitychange", holdScreen);
+
+const speedText = (bytesPerSecond) => (bytesPerSecond < 1e5 ? `${Math.round(bytesPerSecond / 1e3)} KB/s` : `${(bytesPerSecond / 1e6).toFixed(1)} MB/s`);
+const durationText = (seconds) => {
+  const whole = Math.ceil(seconds);
+  return whole < 60 ? `${whole} 秒` : `${Math.floor(whole / 60)} 分 ${whole % 60} 秒`;
+};
+
 // 上傳進度列放在畫面右上方、#app 之外，切換頁面後仍看得到。
-function uploadProgress(title) {
+function uploadProgress(title, totalBytes) {
   const area = document.querySelector("#upload-area") || document.body.appendChild(el("div", { id: "upload-area" }));
   const bar = el("progress", { max: "100", value: "0", "aria-label": `${title} 上傳進度` });
   const status = el("span", { className: "upload-status", text: "0%" });
-  const node = el("div", { className: "upload-progress" }, [el("div", { className: "upload-title" }, [el("strong", { text: title }), status]), bar]);
+  const detail = el("span", { className: "upload-detail" });
+  const node = el("div", { className: "upload-progress" }, [el("div", { className: "upload-title" }, [el("strong", { text: title }), status]), bar, detail]);
   area.append(node);
+  const started = performance.now();
+  uploadsRunning += 1;
+  holdScreen();
   return {
-    update(fraction) {
+    update(fraction, note = "") {
+      const seconds = (performance.now() - started) / 1000;
+      const parts = note ? [note] : [];
+      // 剛開始的數字跳動很大，傳了 2 秒後才顯示速度和剩餘時間。
+      if (seconds >= 2 && fraction > 0 && fraction < 1) {
+        parts.push(speedText((fraction * totalBytes) / seconds), `約剩 ${durationText((seconds * (1 - fraction)) / fraction)}`);
+      }
+      detail.textContent = parts.join("・");
       if (fraction >= 1) {
         // 檔案已送出，剩下伺服器驗證與寫入，時間無法估計。
         bar.removeAttribute("value");
@@ -1096,7 +1129,11 @@ function uploadProgress(title) {
       bar.value = percent;
       status.textContent = `${percent}%`;
     },
-    close() { node.remove(); },
+    close() {
+      node.remove();
+      uploadsRunning -= 1;
+      if (!uploadsRunning) { screenLock?.release(); screenLock = null; }
+    },
   };
 }
 
@@ -1107,7 +1144,7 @@ async function uploadPhotos(work, files) {
   reloadPage({ local: true });
   const data = new FormData();
   files.forEach((file) => data.append("files", file));
-  const progress = uploadProgress(`${work.project}（${files.length} 張）`);
+  const progress = uploadProgress(`${work.project}（${files.length} 張）`, files.reduce((sum, file) => sum + file.size, 0));
   try {
     const updated = await upload(`/api/v1/portfolio/${work.id}/media`, data, progress.update);
     uploading.delete(work.id);

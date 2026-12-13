@@ -3,10 +3,13 @@
 
 const PAGE_SIZE = 60;
 const MAX_PAGE = 500;
-// 一張一個請求、同時送幾張：經由中繼網路時單一連線的速度有限，多條連線一起送才能用滿上傳頻寬；
-// 單張失敗也不會連累整批重傳。圖片一律以原檔上傳，不在瀏覽器端壓縮或縮小。
+// 一張一個請求、同時送幾張：省掉每張之間的等待，單張失敗也不會連累整批重傳。
+// （HTTPS 走 HTTP/2 時這幾張共用一條連線，總速度受傳輸路徑限制。）
+// 圖片一律以原檔上傳，不在瀏覽器端壓縮或縮小。
 const UPLOAD_PARALLEL = 3;
 const UPLOAD_RETRIES = 2;
+// 伺服器只拒絕那一張（檔案太大、格式或內容不符）的狀態碼：跳過它，其餘照傳。
+const FILE_REJECTED = [413, 422];
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const WEEKDAYS = "日一二三四五六";
@@ -244,7 +247,8 @@ export async function renderGallery(outlet, h) {
         const data = new FormData();
         data.append("files", file);
         try {
-          return await upload(`${API}/albums/${album.id}/photos`, data, onProgress);
+          const result = await upload(`${API}/albums/${album.id}/photos`, data, onProgress);
+          return { ...result, retried: attempt > 0 };
         } catch (error) {
           if (error?.status || attempt >= UPLOAD_RETRIES) throw error;
           onProgress(0);
@@ -253,42 +257,59 @@ export async function renderGallery(outlet, h) {
       }
     }
 
-    async function uploadFiles(files) {
-      const problem = checkFiles(files);
-      if (problem) { toast(problem, "error"); return; }
-      const progress = h.uploadProgress(`${album.name}（${files.length} 張）`);
+    async function uploadFiles(picked) {
+      // 不合格的那幾張先挑掉並在最後說明，其餘照傳。
+      const files = picked.filter((file) => !checkFiles([file]));
+      const rejected = picked.filter((file) => !files.includes(file)).map((file) => checkFiles([file]));
+      if (!files.length) { toast(rejected[0], "error"); return; }
       const totalBytes = files.reduce((sum, file) => sum + file.size, 0) || 1;
+      const progress = h.uploadProgress(`${album.name}（${files.length} 張）`, totalBytes);
       const sentBytes = files.map(() => 0);
-      const refresh = () => progress.update(sentBytes.reduce((sum, value) => sum + value, 0) / totalBytes);
       let done = 0;
+      let skipped = 0;
       let next = 0;
       let failure = null;
       let latest = null;
+      const refresh = () => progress.update(
+        sentBytes.reduce((sum, value) => sum + value, 0) / totalBytes,
+        `已完成 ${done + skipped}／${files.length} 張`,
+      );
       async function worker() {
-        // 有一張失敗就不再開始新的，已經在傳的讓它傳完。
+        // 整批性的錯誤（斷線、相簿不見）就不再開始新的，已經在傳的讓它傳完。
         while (!failure && next < files.length) {
           const index = next++;
           try {
             const result = await sendOne(files[index], (fraction) => { sentBytes[index] = fraction * files[index].size; refresh(); });
-            sentBytes[index] = files[index].size;
-            done += 1;
-            refresh();
+            // 重試才發現「已經有了」，代表是前一次其實傳成功了。
+            if (result.skipped && !result.retried) skipped += 1;
+            else done += 1;
             if (!latest || result.album.photo_count >= latest.photo_count) latest = result.album;
-          } catch (error) { failure = failure || error; }
+          } catch (error) {
+            if (!FILE_REJECTED.includes(error?.status)) { failure = failure || error; continue; }
+            rejected.push(`${files[index].name}：${formatError(error)}`);
+          }
+          sentBytes[index] = files[index].size;
+          refresh();
         }
+      }
+      function report() {
+        const already = skipped ? `，${skipped} 張相簿裡已經有了` : "";
+        if (failure) toast(done ? `已上傳 ${done} 張，其餘沒有成功：${formatError(failure)}` : `照片沒有上傳成功：${formatError(failure)}`, "error");
+        else if (rejected.length) toast(`已上傳 ${done} 張${already}，${rejected.length} 張沒有成功（${rejected[0]}）`, "error");
+        else toast(done ? `已上傳 ${done} 張照片${already}` : `這 ${skipped} 張相簿裡都已經有了`);
       }
       await h.track(async () => {
         try {
+          refresh();
           await Promise.all(Array.from({ length: Math.min(UPLOAD_PARALLEL, files.length) }, worker));
           if (latest) {
             album = { ...album, ...latest };
             albumCache = (albumCache || []).map((row) => (row.id === album.id ? album : row));
           }
-          if (failure) toast(done ? `已上傳 ${done} 張，其餘沒有成功：${formatError(failure)}` : `照片沒有上傳成功：${formatError(failure)}`, "error");
-          else toast(`已上傳 ${done} 張照片`);
+          report();
         } finally { progress.close(); }
       });
-      if (done && isLive(id)) {
+      if ((done || skipped) && isLive(id)) {
         try { await reload(); } catch (error) { toast(formatError(error), "error"); }
       }
     }

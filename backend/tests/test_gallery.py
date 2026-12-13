@@ -12,8 +12,8 @@ def png(color="#0f766e", size=(12, 12)) -> bytes:
     return stream.getvalue()
 
 
-def jpeg_with_date(stamp: str) -> bytes:
-    image = Image.new("RGB", (20, 20), "#aa5500")
+def jpeg_with_date(stamp: str, color="#aa5500") -> bytes:
+    image = Image.new("RGB", (20, 20), color)
     exif = Image.Exif()
     exif.get_ifd(0x8769)[36867] = stamp  # DateTimeOriginal
     stream = io.BytesIO()
@@ -93,7 +93,9 @@ def test_upload_lists_by_taken_date_and_serves_variants(client):
 
 def test_photos_are_paged(client):
     album = make_album(client)
-    upload(client, album["id"], *[(f"{i}.png", png(), "image/png") for i in range(5)])
+    upload(
+        client, album["id"], *[(f"{i}.png", png(size=(12 + i, 12)), "image/png") for i in range(5)]
+    )
     first = client.get(f"/api/v1/gallery/albums/{album['id']}/photos?limit=2&offset=0").json()
     second = client.get(f"/api/v1/gallery/albums/{album['id']}/photos?limit=2&offset=2").json()
     third = client.get(f"/api/v1/gallery/albums/{album['id']}/photos?limit=2&offset=4").json()
@@ -110,7 +112,10 @@ def test_album_cover_uses_newest_photos_and_caps_at_six(client):
         client,
         album["id"],
         ("a.jpg", jpeg_with_date("2020:01:01 00:00:00"), "image/jpeg"),
-        *[(f"{i}.jpg", jpeg_with_date("2026:05:05 00:00:00"), "image/jpeg") for i in range(6)],
+        *[
+            (f"{i}.jpg", jpeg_with_date("2026:05:05 00:00:00", (i * 40, 0, 0)), "image/jpeg")
+            for i in range(6)
+        ],
     )
     row = client.get("/api/v1/gallery/albums").json()[0]
     assert row["photo_count"] == 7
@@ -199,7 +204,7 @@ def test_album_names_and_upload_by_album_name(client):
         ],
     )
     assert response.status_code == 201
-    assert response.json() == {"album": "食物", "added": 2, "photo_count": 2}
+    assert response.json() == {"album": "食物", "added": 2, "skipped": 0, "photo_count": 2}
     albums = {row["name"]: row for row in client.get("/api/v1/gallery/albums").json()}
     assert albums["食物"]["photo_count"] == 2
     assert albums["日常"]["photo_count"] == 0
@@ -218,8 +223,8 @@ def test_upload_by_name_rejects_unknown_album(client):
 
 def test_unlabeled_upload_is_detected_from_content(client):
     """iOS 捷徑可能不帶格式；改看內容判斷並存成正確副檔名與格式。"""
-    album = make_album(client)
-    for content_type in ("application/octet-stream", ""):
+    for index, content_type in enumerate(("application/octet-stream", "")):
+        album = make_album(client, f"相簿{index}")
         response = upload(
             client,
             album["id"],
@@ -275,3 +280,50 @@ def test_concurrent_single_file_uploads_all_succeed(client):
     assert listing["total"] == len(colors)
     media = get_settings().media_dir / "gallery" / album["id"]
     assert len(list(media.iterdir())) == len(colors)
+
+
+def test_identical_file_is_stored_once_per_album(client):
+    """斷線重試或重選同一批：同一相簿不存第二份，別的相簿照常存。"""
+    album = make_album(client)
+    first = upload(client, album["id"], ("a.png", png(), "image/png")).json()
+    assert (len(first["added"]), first["skipped"]) == (1, 0)
+    again = upload(
+        client,
+        album["id"],
+        ("renamed.png", png(), "image/png"),
+        ("b.png", png("#aa5500"), "image/png"),
+        ("b-copy.png", png("#aa5500"), "image/png"),
+    )
+    assert again.status_code == 201
+    assert (len(again.json()["added"]), again.json()["skipped"]) == (1, 2)
+    assert again.json()["album"]["photo_count"] == 2
+    media = get_settings().media_dir / "gallery" / album["id"]
+    assert len(list(media.iterdir())) == 2
+
+    other = make_album(client, "旅行")
+    assert upload(client, other["id"], ("a.png", png(), "image/png")).json()["skipped"] == 0
+
+
+def test_concurrent_identical_uploads_store_one(client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    album = make_album(client)
+    with ThreadPoolExecutor(3) as pool:
+        responses = list(
+            pool.map(lambda _: upload(client, album["id"], ("a.png", png(), "image/png")), range(6))
+        )
+    assert [response.status_code for response in responses] == [201] * 6
+    assert sum(len(response.json()["added"]) for response in responses) == 1
+    assert client.get(f"/api/v1/gallery/albums/{album['id']}/photos").json()["total"] == 1
+    assert len(list((get_settings().media_dir / "gallery" / album["id"]).iterdir())) == 1
+
+
+def test_missing_stored_file_does_not_break_upload(client):
+    """比對時舊檔案不在了（遺失或剛好被刪）：照常存新的。"""
+    album = make_album(client)
+    upload(client, album["id"], ("a.png", png(), "image/png"))
+    media = get_settings().media_dir / "gallery" / album["id"]
+    next(media.iterdir()).unlink()
+    again = upload(client, album["id"], ("a.png", png(), "image/png"))
+    assert again.status_code == 201
+    assert (len(again.json()["added"]), again.json()["skipped"]) == (1, 0)

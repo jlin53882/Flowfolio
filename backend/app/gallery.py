@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import filecmp
 import io
 import logging
+import threading
 import uuid
 from datetime import date, datetime
 from pathlib import Path
@@ -35,6 +37,9 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_PIXELS = 8000
 MAX_FILES_PER_UPLOAD = 50
 COVER_COUNT = 6
+
+# 讓「查重＋寫入紀錄」一次只做一個：斷線重試和原本那次同時進來也不會存成兩張。
+_commit_lock = threading.Lock()
 
 
 def photo_to_dict(photo: Photo) -> dict[str, Any]:
@@ -216,15 +221,43 @@ def _store_file(destination: Path, data: bytes) -> None:
     destination.write_bytes(data)
 
 
-def _commit_photos(db: Session, photos: list[Photo]) -> None:
-    db.add_all(photos)
-    db.commit()
+def _already_stored(db: Session, settings: Settings, photo: Photo) -> bool:
+    """同一相簿裡是否已經有內容完全相同的檔案（先比大小，再逐位元組比對）。"""
+    same_size = select(Photo.storage_key).where(
+        Photo.album_id == photo.album_id, Photo.size_bytes == photo.size_bytes
+    )
+    new_file = settings.media_dir / photo.storage_key
+    for key in db.scalars(same_size).all():
+        try:
+            if filecmp.cmp(settings.media_dir / key, new_file, shallow=False):
+                return True
+        except FileNotFoundError:
+            continue  # 檔案遺失，或比對時剛好被刪除：當作沒有
+    return False
+
+
+def _commit_new_photos(db: Session, settings: Settings, photos: list[Photo]) -> list[Photo]:
+    """寫入照片紀錄並回傳真正新增的那些；重複的檔案刪掉，不建立紀錄。"""
+    with _commit_lock:
+        added = []
+        for photo in photos:
+            if _already_stored(db, settings, photo):
+                (settings.media_dir / photo.storage_key).unlink()
+                continue
+            db.add(photo)
+            db.flush()
+            added.append(photo)
+        db.commit()
+    return added
 
 
 async def add_photos(
     db: Session, settings: Settings, album_id: str, files: list[UploadFile]
-) -> tuple[list[Photo], list[Path]]:
-    """寫入檔案並建立照片紀錄；任何一張失敗就整批還原。回傳新照片與其原檔路徑。"""
+) -> tuple[list[Photo], list[Path], int]:
+    """寫入檔案並建立照片紀錄；任何一張失敗就整批還原。
+
+    回傳新增的照片、它們的原檔路徑，以及因為相簿裡已經有而略過的張數。
+    """
     album = get_album(db, album_id)
     if len(files) > MAX_FILES_PER_UPLOAD:
         raise DomainError(f"一次最多上傳 {MAX_FILES_PER_UPLOAD} 張", 422, "too_many_files")
@@ -249,10 +282,11 @@ async def add_photos(
                     taken_date=taken or date.today(),
                 )
             )
-        await run_in_threadpool(_commit_photos, db, photos)
+        added = await run_in_threadpool(_commit_new_photos, db, settings, photos)
     except Exception:
         db.rollback()
         for path in created:
             path.unlink(missing_ok=True)
         raise
-    return photos, created
+    paths = [settings.media_dir / photo.storage_key for photo in added]
+    return added, paths, len(photos) - len(added)

@@ -52,12 +52,13 @@ async def upload_by_album_name(
     """依相簿名稱上傳（iOS 捷徑用）；檔案沒標明格式時改看內容判斷。"""
     settings = get_settings()
     target = get_album_by_name(db, album)
-    photos, paths = await add_photos(db, settings, target.id, files)
+    photos, paths, skipped = await add_photos(db, settings, target.id, files)
     for photo, path in zip(photos, paths, strict=True):
         background.add_task(ensure_variants, settings, photo.id, path)
     return {
         "album": target.name,
         "added": len(photos),
+        "skipped": skipped,
         "photo_count": album_to_dict(db, target)["photo_count"],
     }
 
@@ -96,11 +97,12 @@ async def upload_photos(
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
-    photos, paths = await add_photos(db, settings, album_id, files)
+    photos, paths, skipped = await add_photos(db, settings, album_id, files)
     for photo, path in zip(photos, paths, strict=True):
         background.add_task(ensure_variants, settings, photo.id, path)
     return {
         "added": [photo_to_dict(photo) for photo in photos],
+        "skipped": skipped,
         "album": album_to_dict(db, get_album(db, album_id)),
     }
 

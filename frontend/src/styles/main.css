@@ -367,6 +367,7 @@ td.numeric, th.numeric { text-align: right; }
 .upload-title { display: flex; justify-content: space-between; gap: 12px; }
 .upload-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .upload-status { flex: 0 0 auto; }
+.upload-detail { font-size: 14px; }
 .upload-progress progress { width: 100%; height: 8px; accent-color: #5cc2ea; }
 
 @media (max-width: 1120px) {

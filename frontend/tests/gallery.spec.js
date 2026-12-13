@@ -47,10 +47,12 @@ async function mockGallery(page, { photos = [], albums } = {}) {
       state.uploadFiles.push(names);
       state.inFlight += 1;
       state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
-      await new Promise((resolve) => setTimeout(resolve, 120));
+      await new Promise((resolve) => setTimeout(resolve, state.delay || 120));
       state.inFlight -= 1;
       if (state.abortNext > 0) { state.abortNext -= 1; return route.abort("connectionreset"); }
       if (state.rejectName && names.includes(state.rejectName)) return json({ error: { message: "圖片內容無法驗證", code: "invalid_media" } }, 422);
+      if (state.gone) return json({ error: { message: "找不到相簿", code: "album_not_found" } }, 404);
+      if (state.existing?.some((name) => names.includes(name))) return json({ added: [], skipped: 1, album: albumRow(state.albums[0]) }, 201);
       state.uploads += 1;
       state.photos.unshift(photo(`up-${state.uploads}`, "2020-12-31", names[0] || "新上傳.png"));
       return json({ added: [state.photos[0]], album: albumRow(state.albums[0]) }, 201);
@@ -163,15 +165,53 @@ test("連線中斷會自動重試，照片不會漏", async ({ page }) => {
   expect(state.uploadFiles.length).toBe(4);
 });
 
-test("有一張被伺服器拒絕就不再開始新的，並說明已上傳幾張", async ({ page }) => {
+test("有一張被伺服器拒絕就跳過它，其餘照傳並說明原因", async ({ page }) => {
   const state = await mockGallery(page, { photos: sample });
   state.rejectName = "批次4.png";
   await openAlbumAndUpload(page, pngs(9));
-  await expect(page.locator(".toast.error", { hasText: "圖片內容無法驗證" })).toBeVisible();
-  expect(state.uploads).toBeGreaterThanOrEqual(3);
-  expect(state.uploads).toBeLessThan(8);
+  await expect(page.locator(".toast.error", { hasText: "已上傳 8 張，1 張沒有成功（批次4.png：圖片內容無法驗證）" })).toBeVisible();
+  expect(state.uploads).toBe(8);
+  await expect(page.locator(".gallery-photo")).toHaveCount(11);
+});
+
+test("整批性的錯誤就不再開始新的", async ({ page }) => {
+  const state = await mockGallery(page, { photos: sample });
+  state.gone = true;
+  await openAlbumAndUpload(page, pngs(9));
+  await expect(page.locator(".toast.error", { hasText: "照片沒有上傳成功：找不到相簿" })).toBeVisible();
   expect(state.uploadFiles.length).toBeLessThan(9);
-  await expect(page.locator(".gallery-photo")).toHaveCount(3 + state.uploads);
+});
+
+test("相簿裡已經有的照片另外說明", async ({ page }) => {
+  const state = await mockGallery(page, { photos: sample });
+  state.existing = ["批次1.png", "批次2.png"];
+  await openAlbumAndUpload(page, pngs(5));
+  await expect(page.locator(".toast", { hasText: "已上傳 3 張照片，2 張相簿裡已經有了" })).toBeVisible();
+});
+
+test("上傳中顯示張數、速度和剩餘時間，並保持螢幕不鎖", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.wake = { requested: 0, released: 0 };
+    Object.defineProperty(navigator, "wakeLock", { value: { request: async () => {
+      window.wake.requested += 1;
+      return { addEventListener() {}, release: async () => { window.wake.released += 1; } };
+    } } });
+  });
+  const state = await mockGallery(page, { photos: sample });
+  state.delay = 1200;
+  await openAlbumAndUpload(page, pngs(9));
+  await expect(page.locator(".upload-detail")).toHaveText(/已完成 \d+／9 張・[\d.]+ (KB|MB)\/s・約剩 /);
+  await expect(page.locator(".toast", { hasText: "已上傳 9 張照片" })).toBeVisible();
+  await expect(page.locator(".upload-progress")).toHaveCount(0);
+  expect(await page.evaluate(() => window.wake)).toEqual({ requested: 1, released: 1 });
+});
+
+test("混入太大的檔案時，其他照片照傳", async ({ page }) => {
+  const state = await mockGallery(page, { photos: sample });
+  const big = { name: "超大.png", mimeType: "image/png", buffer: Buffer.alloc(8 * 1024 * 1024 + 1) };
+  await openAlbumAndUpload(page, [...pngs(2), big]);
+  await expect(page.locator(".toast.error", { hasText: "已上傳 2 張，1 張沒有成功（「超大.png」" })).toBeVisible();
+  expect(state.uploads).toBe(2);
 });
 
 test("格式不符的檔案在送出前就被擋下", async ({ page }) => {
