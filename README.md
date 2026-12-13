@@ -20,7 +20,7 @@ Flowfolio 是單人、私人本機的工作與目標管理網站。它把接案�
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-目前支援的設定是 `FLOWFOLIO_ENV`、`FLOWFOLIO_DATA_DIR`、`FLOWFOLIO_HOST`、`FLOWFOLIO_PORT`、`FLOWFOLIO_FUNNEL_PORT`、`FLOWFOLIO_WEBHOOK_URL` 與選用的 `FLOWFOLIO_PDF_FONT`。Funnel port 預設為 `10000`，避免覆蓋同一台電腦上既有的 `443`／`8443` 服務；設定 `FLOWFOLIO_WEBHOOK_URL` 後，公開 Funnel 成功啟動會推送 Flowfolio 網址。Windows 啟動、公開 Funnel、健康監控、部署驗證、備份與測試腳本會先載入 `.env`；前端編譯與工作排程解除腳本不需要應用程式設定。
+目前支援的設定是 `FLOWFOLIO_ENV`、`FLOWFOLIO_DATA_DIR`、`FLOWFOLIO_HOST`、`FLOWFOLIO_PORT`、`FLOWFOLIO_FUNNEL_PORT`、`FLOWFOLIO_WEBHOOK_URL` 與選用的 `FLOWFOLIO_PDF_FONT`。照片庫影片上傳需要 `ffmpeg`（含 `ffprobe`）：可用 `FLOWFOLIO_FFMPEG_PATH` 指定位置；另有 `FLOWFOLIO_VIDEO_MAX_BYTES`（單支上限，預設 2 GB）、`FLOWFOLIO_VIDEO_QUOTA_BYTES`（影片總量，預設 100 GB）、`FLOWFOLIO_VIDEO_MIN_FREE_BYTES`（硬碟保留空間，預設 20 GB）與 `FLOWFOLIO_VIDEO_UPLOAD_NETWORK`（`tailscale`／`any`）。影片不含在 ZIP 備份裡，見 [備份與還原](docs/backup-restore.md)。Funnel port 預設為 `10000`，避免覆蓋同一台電腦上既有的 `443`／`8443` 服務；設定 `FLOWFOLIO_WEBHOOK_URL` 後，公開 Funnel 成功啟動會推送 Flowfolio 網址。Windows 啟動、公開 Funnel、健康監控、部署驗證、備份與測試腳本會先載入 `.env`；前端編譯與工作排程解除腳本不需要應用程式設定。
 
 ## 第一次啟動
 

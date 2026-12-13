@@ -1,6 +1,7 @@
 // 照片庫：相簿格 → 依拍攝日期分組的照片牆。和作品集互相獨立，資料走 /api/v1/gallery。
 // 共用的畫面工具由 main.js 傳入（h），避免和 main.js 互相匯入；上傳流程和作品集共用 uploads.js。
-import { PHOTO_TYPES, UPLOADING_TEXT, isUploading, uploadBatch } from "./uploads.js";
+import { PHOTO_TYPES, isUploading, uploadBatch, uploadingText } from "./uploads.js";
+import { VIDEO_TYPES } from "./video-upload.js";
 
 const PAGE_SIZE = 60;
 const MAX_PAGE = 500;
@@ -13,6 +14,21 @@ const API = "/api/v1/gallery";
 let albumCache = null;
 // 上傳開始或結束時重畫目前的畫面；換畫面時由新畫面接手，所以切走再回來也正確。
 let onUploadChange = () => {};
+// 伺服器能不能收影片、目前連線能不能傳（換網路會變，所以每次進相簿都重讀）。
+let videoInfo = null;
+
+const isVideo = (photo) => photo.kind === "video";
+const uploadLabel = () => (videoInfo?.available ? "⬆ 上傳照片／影片" : "⬆ 上傳照片");
+// 「3 張照片」；裡面有影片就改說「3 個項目」。
+const countText = (count, hasVideo) => (hasVideo ? `${count} 個項目` : `${count} 張照片`);
+
+export function clockText(milliseconds) {
+  const seconds = Math.round((milliseconds || 0) / 1000);
+  const pad = (value) => String(value).padStart(2, "0");
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  return hours ? `${hours}:${pad(minutes)}:${pad(seconds % 60)}` : `${minutes}:${pad(seconds % 60)}`;
+}
 
 export function dayLabel(isoDate, now = new Date()) {
   const [year, month, day] = isoDate.split("-").map(Number);
@@ -44,7 +60,8 @@ export async function renderGallery(outlet, h) {
   const isLive = (id) => id === screen && outlet.isConnected;
 
   function pickFiles(onPick) {
-    const input = el("input", { type: "file", accept: PHOTO_TYPES.join(","), multiple: "", hidden: "" });
+    const types = videoInfo?.available ? [...PHOTO_TYPES, ...VIDEO_TYPES] : PHOTO_TYPES;
+    const input = el("input", { type: "file", accept: types.join(","), multiple: "", hidden: "" });
     input.addEventListener("change", () => { if (input.files.length) onPick([...input.files]); input.remove(); });
     document.body.append(input);
     input.click();
@@ -73,7 +90,7 @@ export async function renderGallery(outlet, h) {
 
     function draw(albums) {
       const total = albums.reduce((sum, album) => sum + album.photo_count, 0);
-      summary.textContent = albums.length ? `共 ${albums.length} 個相簿、${total} 張照片` : "";
+      summary.textContent = albums.length ? `共 ${albums.length} 個相簿、${total} 個項目` : "";
       grid.replaceChildren();
       if (!albums.length) { grid.append(emptyState("還沒有相簿", button("＋ 新增相簿", "button primary", createAlbum))); return; }
       albums.forEach((album) => grid.append(albumCard(album)));
@@ -103,7 +120,7 @@ export async function renderGallery(outlet, h) {
   function albumCard(album) {
     const node = el("button", { className: "gallery-album", type: "button", "aria-label": `開啟相簿「${album.name}」，${album.photo_count} 個項目` });
     const box = cover(album);
-    if (isUploading(`gallery:${album.id}`)) box.append(el("span", { className: "upload-badge", role: "status", text: UPLOADING_TEXT }));
+    if (isUploading(`gallery:${album.id}`)) box.append(el("span", { className: "upload-badge", role: "status", text: uploadingText(`gallery:${album.id}`) }));
     node.append(box, el("strong", { text: album.name }), el("small", { text: `${album.photo_count} 個項目` }));
     node.addEventListener("click", () => showAlbum(album));
     return node;
@@ -132,7 +149,7 @@ export async function renderGallery(outlet, h) {
     back.addEventListener("click", showAlbums);
     const selectButton = button("選取", "button secondary", () => setSelecting(!selecting));
     const makeUploadButton = () => {
-      const node = button("⬆ 上傳照片", "button primary", () => pickFiles(uploadFiles));
+      const node = button(uploadLabel(), "button primary", () => pickFiles(uploadFiles));
       node.dataset.upload = "true";
       node.disabled = isUploading(`gallery:${album.id}`);
       return node;
@@ -148,7 +165,7 @@ export async function renderGallery(outlet, h) {
     selectionBar.append(selectionText, selectAll, deleteSelected);
     const content = el("div", { className: "gallery-content" });
     const more = button("顯示更多", "ghost small load-more", () => loadNext());
-    const uploadingStatus = el("p", { className: "muted", role: "status", text: UPLOADING_TEXT });
+    const uploadingStatus = el("p", { className: "muted", role: "status" });
     const frame = el("div", { className: "page-frame gallery-album-page" }, [header, selectionBar, uploadingStatus, content]);
     outlet.replaceChildren(frame);
 
@@ -156,6 +173,7 @@ export async function renderGallery(outlet, h) {
 
     function syncUploading() {
       const running = isUploading(`gallery:${album.id}`);
+      uploadingStatus.textContent = uploadingText(`gallery:${album.id}`) || "";
       uploadingStatus.hidden = !running;
       frame.querySelectorAll("[data-upload]").forEach((node) => { node.disabled = running; });
     }
@@ -170,7 +188,8 @@ export async function renderGallery(outlet, h) {
 
     function syncSelection() {
       selectionBar.hidden = !selecting;
-      selectionText.textContent = `已選 ${selected.size} 張`;
+      const hasVideo = photos.some((photo) => isVideo(photo) && selected.has(photo.id));
+      selectionText.textContent = `已選 ${selected.size} ${hasVideo ? "個" : "張"}`;
       deleteSelected.disabled = !selected.size;
       content.querySelectorAll(".gallery-photo").forEach((node) => {
         const on = selected.has(node.dataset.id);
@@ -203,8 +222,10 @@ export async function renderGallery(outlet, h) {
         const grid = el("div", { className: "gallery-grid" });
         group.photos.forEach((photo) => {
           const index = photos.indexOf(photo);
-          const node = el("button", { className: "gallery-photo", type: "button", "aria-label": `${dayLabel(group.date)} 第 ${index + 1} 張`, dataset: { id: photo.id } });
+          const kind = isVideo(photo) ? `（影片 ${clockText(photo.duration_ms)}）` : "";
+          const node = el("button", { className: "gallery-photo", type: "button", "aria-label": `${dayLabel(group.date)} 第 ${index + 1} 張${kind}`, dataset: { id: photo.id } });
           node.append(el("img", { src: photo.thumb_url, alt: photo.original_name, loading: "lazy", decoding: "async" }), el("span", { className: "gallery-tick", "aria-hidden": "true", text: "✓" }));
+          if (isVideo(photo)) node.append(el("span", { className: "gallery-duration", "aria-hidden": "true", text: `▶ ${clockText(photo.duration_ms)}` }));
           node.addEventListener("click", () => {
             if (!selecting) { h.openImageViewer(photos, index, { title: (item) => fullDate(item.taken_date), onDelete: removeOne }); return; }
             if (selected.has(photo.id)) selected.delete(photo.id); else selected.add(photo.id);
@@ -262,6 +283,7 @@ export async function renderGallery(outlet, h) {
         title: target.name,
         noun: "相簿",
         helpers: h,
+        video: videoInfo?.available ? { albumId: target.id, allowed: videoInfo.allowed, maxBytes: videoInfo.max_bytes } : null,
         // 同時傳好幾張，回應順序不一定：只用照片數沒有變少的那份相簿資料。
         onResult: ({ album: latest }) => {
           albumCache = (albumCache || []).map((row) => (row.id === latest.id && latest.photo_count >= row.photo_count ? latest : row));
@@ -272,10 +294,11 @@ export async function renderGallery(outlet, h) {
 
     async function removePhotos() {
       const ids = [...selected];
-      if (!ids.length || !confirm(`確定刪除 ${ids.length} 張照片？此動作無法復原。`)) return;
+      const label = countText(ids.length, photos.some((photo) => isVideo(photo) && selected.has(photo.id)));
+      if (!ids.length || !confirm(`確定刪除 ${label}？此動作無法復原。`)) return;
       try {
         await h.track(() => api(`${API}/photos/delete`, { method: "POST", body: { ids } }));
-        toast(`已刪除 ${ids.length} 張照片`);
+        toast(`已刪除 ${label}`);
         albumCache = null;
         selected.clear();
         await reload();
@@ -284,11 +307,11 @@ export async function renderGallery(outlet, h) {
 
     // 檢視器裡的「刪除」：只刪目前這一張；回傳 true 代表已刪除，檢視器隨之關閉。
     async function removeOne(photo) {
-      if (!confirm("確定刪除這張照片？此動作無法復原。")) return false;
+      if (!confirm(`確定刪除這${isVideo(photo) ? "支影片" : "張照片"}？此動作無法復原。`)) return false;
       try {
         await h.track(() => api(`${API}/photos/delete`, { method: "POST", body: { ids: [photo.id] } }));
       } catch (error) { toast(formatError(error), "error"); return false; }
-      toast("已刪除 1 張照片");
+      toast(isVideo(photo) ? "已刪除 1 支影片" : "已刪除 1 張照片");
       albumCache = null;
       selected.delete(photo.id);
       if (isLive(id)) reload().catch((error) => toast(formatError(error), "error"));
@@ -308,7 +331,7 @@ export async function renderGallery(outlet, h) {
 
     async function removeAlbum() {
       const count = total || album.photo_count;
-      if (!confirm(`確定刪除相簿「${album.name}」與裡面的 ${count} 張照片？此動作無法復原。`)) return;
+      if (!confirm(`確定刪除相簿「${album.name}」與裡面的 ${countText(count, photos.some(isVideo))}？此動作無法復原。`)) return;
       try {
         await api(`${API}/albums/${album.id}`, { method: "DELETE" });
         albumCache = null;
@@ -323,6 +346,10 @@ export async function renderGallery(outlet, h) {
       if (finished) reload().catch((error) => toast(formatError(error), "error"));
     };
     syncUploading();
+    api(`${API}/video-upload`).then((info) => {
+      videoInfo = info;
+      if (isLive(id)) frame.querySelectorAll("[data-upload]").forEach((node) => { node.textContent = uploadLabel(); });
+    }).catch(() => { /* 讀不到就先只收照片 */ });
     try {
       await reload();
     } catch (error) {

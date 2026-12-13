@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from .core.config import Settings
 from .core.errors import DomainError
 from .db.models import Photo, PhotoAlbum
+from .infrastructure import pending_delete
 from .infrastructure.files import has_identical_file
 from .infrastructure.images import remove_variants
 
@@ -43,9 +44,10 @@ _commit_lock = threading.Lock()
 
 def photo_to_dict(photo: Photo) -> dict[str, Any]:
     base = f"/api/v1/gallery/photos/{photo.id}/file"
-    return {
+    data = {
         "id": photo.id,
         "album_id": photo.album_id,
+        "kind": photo.kind,
         "original_name": photo.original_name,
         "mime_type": photo.mime_type,
         "size_bytes": photo.size_bytes,
@@ -53,6 +55,15 @@ def photo_to_dict(photo: Photo) -> dict[str, Any]:
         "url": base,
         **{f"{name}_url": f"{base}?variant={name}" for name in ("thumb", "card", "view")},
     }
+    if photo.kind == "video":
+        data.update(
+            duration_ms=photo.duration_ms,
+            width=photo.width,
+            height=photo.height,
+            video_codec=photo.video_codec,
+            play_url=f"{base}?variant=play",
+        )
+    return data
 
 
 def _newest_first(query):
@@ -114,22 +125,30 @@ def rename_album(db: Session, album_id: str, name: str) -> dict[str, Any]:
     return album_to_dict(db, album)
 
 
-def _remove_files(settings: Settings, rows: list[tuple[str, str]]) -> None:
-    """刪除照片原檔與縮圖；rows 為 (photo_id, storage_key)，檔案已不在也不算錯。"""
+def _file_keys(photo: Photo) -> tuple[str, list[str]]:
+    return photo.id, [key for key in (photo.storage_key, photo.poster_key) if key]
+
+
+def _remove_files(settings: Settings, rows: list[tuple[str, list[str]]]) -> None:
+    """刪除原檔、影片封面與縮圖；rows 為 (photo_id, 檔案 key)，檔案已不在也不算錯。"""
     root = settings.media_dir.resolve()
-    for photo_id, key in rows:
+    for photo_id, keys in rows:
         remove_variants(settings, photo_id)
-        path = (settings.media_dir / key).resolve()
-        try:
-            path.relative_to(root)
-            path.unlink(missing_ok=True)
-        except (ValueError, OSError):
-            logger.warning("無法刪除照片檔案：%s", photo_id, exc_info=True)
+        for key in keys:
+            path = (settings.media_dir / key).resolve()
+            try:
+                path.relative_to(root)
+                path.unlink(missing_ok=True)
+            except ValueError:
+                logger.warning("照片檔案不在媒體目錄內：%s", photo_id)
+            except OSError:
+                logger.warning("檔案使用中，稍後再刪：%s", photo_id)
+                pending_delete.defer(settings, key)
 
 
 def delete_album(db: Session, settings: Settings, album_id: str) -> None:
     album = get_album(db, album_id)
-    rows = [(photo.id, photo.storage_key) for photo in album.photos]
+    rows = [_file_keys(photo) for photo in album.photos]
     db.delete(album)
     db.commit()
     _remove_files(settings, rows)
@@ -151,7 +170,7 @@ def page_photos(db: Session, album_id: str, limit: int, offset: int) -> dict[str
 
 def delete_photos(db: Session, settings: Settings, ids: list[str]) -> int:
     photos = db.scalars(select(Photo).where(Photo.id.in_(set(ids)))).all()
-    rows = [(photo.id, photo.storage_key) for photo in photos]
+    rows = [_file_keys(photo) for photo in photos]
     for photo in photos:
         db.delete(photo)
     db.commit()
@@ -229,13 +248,14 @@ def _already_stored(db: Session, settings: Settings, photo: Photo) -> bool:
     )
 
 
-def _commit_new_photos(db: Session, settings: Settings, photos: list[Photo]) -> list[Photo]:
+def commit_new_photos(db: Session, settings: Settings, photos: list[Photo]) -> list[Photo]:
     """寫入照片紀錄並回傳真正新增的那些；重複的檔案刪掉，不建立紀錄。"""
     with _commit_lock:
         added = []
         for photo in photos:
             if _already_stored(db, settings, photo):
-                (settings.media_dir / photo.storage_key).unlink()
+                for key in _file_keys(photo)[1]:
+                    (settings.media_dir / key).unlink(missing_ok=True)
                 continue
             db.add(photo)
             db.flush()
@@ -275,7 +295,7 @@ async def add_photos(
                     taken_date=taken or date.today(),
                 )
             )
-        added = await run_in_threadpool(_commit_new_photos, db, settings, photos)
+        added = await run_in_threadpool(commit_new_photos, db, settings, photos)
     except Exception:
         db.rollback()
         for path in created:

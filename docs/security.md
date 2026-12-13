@@ -19,6 +19,8 @@ flowchart LR
 - 不使用公開反向代理或路由器 Port Forwarding，也不將 SQLite、備份、`.env`、原始 JSON、圖片或報價資料提交到 Git。
 - API 所有輸入由 Pydantic 驗證；業務錯誤統一為可理解的 JSON，不回傳 traceback。
 - 圖片上傳只接受 JPG、PNG、WebP，限制大小與尺寸，使用 UUID storage key，檔案位於 Web root 外；讀取只能依資料庫 media ID，並再次檢查路徑邊界。
+- 照片庫影片（MP4、MOV）：只有 Tailscale Serve 請求（帶 `Tailscale-User-Login`，Serve 會移除外來的同名標頭）與本機直接連線能上傳，Funnel 公開網路只能觀看；這個判斷的前提是服務只聽 `127.0.0.1`。單支上限、總量配額、硬碟保留空間、同時上傳數與每段大小都有限制，未完成的暫存一天後清除。
+- 影片交給 `ffprobe`／`ffmpeg` 時強制用 MOV/MP4 解析器、只開 `file` 協定、限定解碼器、參數不經 shell、60 秒逾時、低優先權、一次一個。ffmpeg 不是沙箱，以執行服務的 Windows 帳號執行，請保持更新。
 - CSV 以 UTF-8 BOM 下載，疑似試算表公式的開頭字元會加上單引號，避免公式注入。
 - PDF 不把 Windows 字型檔提交到 Git；可由 `FLOWFOLIO_PDF_FONT` 指定本機合法字型，否則使用 ReportLab 的 CJK CID 字型。
 - log 與錯誤回應不寫入完整私人資料、憑證或環境變數。

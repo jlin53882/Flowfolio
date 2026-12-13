@@ -7,7 +7,7 @@ from threading import Event, Thread
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.middleware.gzip import GZipMiddleware
 
@@ -18,7 +18,9 @@ from .core.errors import DomainError, domain_error_handler
 from .db.migrate import upgrade_database
 from .db.models import Photo, PortfolioMedia
 from .db.session import get_engine
+from .infrastructure import pending_delete
 from .infrastructure.images import backfill_variants
+from .video_uploads import cleanup_stale
 
 
 @asynccontextmanager
@@ -27,10 +29,13 @@ async def lifespan(_: FastAPI):
     settings.resolved_data_dir.mkdir(parents=True, exist_ok=True)
     settings.media_dir.mkdir(parents=True, exist_ok=True)
     upgrade_database()
+    cleanup_stale(settings)
+    pending_delete.retry(settings)
     with Session(get_engine()) as db:
         media = [
             *db.execute(select(PortfolioMedia.id, PortfolioMedia.storage_key)).all(),
-            *db.execute(select(Photo.id, Photo.storage_key)).all(),
+            # 影片的縮圖來源是封面圖，不是影片本身。
+            *db.execute(select(Photo.id, func.coalesce(Photo.poster_key, Photo.storage_key))).all(),
         ]
     # 在背景替既有圖片補產縮圖，不延後服務啟動。
     stop = Event()

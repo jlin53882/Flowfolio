@@ -43,7 +43,14 @@
 | POST | `/api/v1/gallery/photos/delete` | 依 `{ids}`（1–500 個）刪除照片與縮圖，回傳 `{deleted}`；不存在的 ID 會略過 |
 | GET | `/api/v1/gallery/album-names` | 相簿名稱的 JSON 字串陣列，給 iOS 捷徑挑選相簿；做法見 [ios-shortcut-google-photos.md](ios-shortcut-google-photos.md) |
 | POST | `/api/v1/gallery/upload` | 依相簿名稱上傳：表單欄位 `album`（既有相簿名稱）與 `files`；檔案沒標明格式時改看內容判斷。回傳 `{album, added, skipped, photo_count}` |
-| GET | `/api/v1/gallery/photos/{id}/file` | 以照片 ID 讀取圖片；`?variant=thumb`、`card`、`view` 同作品圖片 |
+| GET | `/api/v1/gallery/photos/{id}/file` | 以照片 ID 讀取原檔（下載）；`?variant=thumb`、`card`、`view` 同作品圖片，影片則由封面產生；`?variant=play` 直接播放，支援 Range |
+| GET | `/api/v1/gallery/video-upload` | 回傳 `{available, allowed, max_bytes}`：伺服器有沒有 ffmpeg、這個連線能不能傳影片、單支上限 |
+| POST | `/api/v1/gallery/albums/{id}/video-uploads` | `{filename, size}` 建立影片上傳（MP4、MOV），回傳 `{upload_id, chunk_size, received}`。413 超過上限、429 同時太多、507 空間不足、503 沒有 ffmpeg |
+| PUT | `/api/v1/gallery/video-uploads/{uid}?offset=N` | 本文是原始位元組，從 `offset` 接上，回傳 `{received}`；一段最多 16 MB。位置不符回 409 `upload_offset` |
+| GET / DELETE | `/api/v1/gallery/video-uploads/{uid}` | 查詢已收到的位元組數／取消並刪除暫存 |
+| POST | `/api/v1/gallery/video-uploads/{uid}/complete` | 驗證、取封面、查重並收錄，回傳 `{added, skipped, album}`；重複呼叫回傳同樣結果 |
+
+影片的照片物件多 `kind: "video"`、`duration_ms`、`width`、`height`、`video_codec`、`play_url`（照片的 `kind` 是 `"photo"`）。影片上傳相關端點只接受 Tailscale Serve 請求（帶 `Tailscale-User-Login`）與本機直接連線，其他回 403 `video_network`；`FLOWFOLIO_VIDEO_UPLOAD_NETWORK=any` 可解除。
 | GET | `/api/v1/analytics/summary` | 月度統計 |
 | GET | `/api/v1/maintenance/export` | JSON 資料匯出 |
 | POST | `/api/v1/maintenance/backup` | SQLite Online Backup + 媒體壓縮備份 |

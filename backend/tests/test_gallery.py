@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 
 from app.core.config import get_settings
+from app.infrastructure import pending_delete
 from PIL import Image
 
 
@@ -19,6 +21,30 @@ def jpeg_with_date(stamp: str, color="#aa5500") -> bytes:
     stream = io.BytesIO()
     image.save(stream, format="JPEG", exif=exif)
     return stream.getvalue()
+
+
+def test_files_in_use_are_deleted_later(client, monkeypatch):
+    # Windows 上有人正在下載或播放時刪不掉：記下來，放開後重試。
+    album = make_album(client)
+    photo = upload(client, album["id"], ("a.png", png(), "image/png")).json()["added"][0]
+    stored = next((get_settings().media_dir / "gallery" / album["id"]).iterdir())
+    real_unlink = Path.unlink
+
+    def busy(path, *args, **kwargs):
+        if path.name == stored.name:
+            raise PermissionError("in use")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", busy)
+    removed = client.post("/api/v1/gallery/photos/delete", json={"ids": [photo["id"]]})
+    assert removed.json() == {"deleted": 1}
+    pending = get_settings().resolved_data_dir / "pending-delete"
+    pending_delete.retry(get_settings())
+    assert stored.is_file() and len(list(pending.iterdir())) == 1
+
+    monkeypatch.undo()
+    pending_delete.retry(get_settings())
+    assert not stored.exists() and not list(pending.iterdir())
 
 
 def make_album(client, name="日常"):

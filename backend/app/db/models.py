@@ -222,6 +222,15 @@ class Photo(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     taken_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+    # "photo" 或 "video"；以下欄位只有影片會填。poster_key 是封面圖（縮圖由它產生）。
+    kind: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="photo", server_default="photo"
+    )
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    width: Mapped[int | None] = mapped_column(Integer)
+    height: Mapped[int | None] = mapped_column(Integer)
+    video_codec: Mapped[str | None] = mapped_column(String(20))
+    poster_key: Mapped[str | None] = mapped_column(String(200))
 
     album: Mapped[PhotoAlbum] = relationship(back_populates="photos")
 

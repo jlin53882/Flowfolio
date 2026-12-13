@@ -21,7 +21,7 @@ const VIEWPORTS = [
   { name: "390", width: 390, height: 844 },
   { name: "1280", width: 1280, height: 800 },
 ];
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".jpg": "image/jpeg" };
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".jpg": "image/jpeg", ".webm": "video/webm" };
 const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 
 // ───────────── 假資料 ─────────────
@@ -32,6 +32,7 @@ const images = {};
 const media = (id) => ({ id, original_name: `${id}.jpg`, url: `/mock-img/view.jpg?${id}`, view_url: `/mock-img/view.jpg?${id}`, card_url: `/mock-img/card.jpg?${id}`, thumb_url: `/mock-img/thumb.jpg?${id}` });
 const photo = (id, index) => ({ ...media(id), taken_date: `2026-${String(11 - Math.floor(index / 40)).padStart(2, "0")}-${String(28 - (Math.floor(index / 8) % 5)).padStart(2, "0")}` });
 const range = (count, make) => Array.from({ length: count }, (_, index) => make(index));
+const video = (id, index) => ({ ...photo(id, index), kind: "video", size_bytes: 5_000_000, duration_ms: 42_000, video_codec: "h264", play_url: `/mock-img/video.webm?${id}` });
 
 function seed() {
   db = {
@@ -41,7 +42,7 @@ function seed() {
     goals: range(10, (i) => ({ id: `g${i}`, title: `目標 ${i}`, category: "學習", description: "每週完成閱讀進度", target_value: "1", due_date: "2026-12-31", status: i < 6 ? "active" : "completed", progress_percent: i < 6 ? 30 : 100, completed_at: i < 6 ? null : `${now}T10:00:00`, progress_logs: [] })),
     portfolio: range(4, (i) => ({ id: `p${i}`, date: `2026-0${9 - i}-01`, project: `作品 ${i}`, category: "活動攝影", content: "多張照片", media: range(32, (j) => media(`p${i}m${j}`)) })),
     albums: range(5, (i) => ({ id: `a${i}`, name: `相簿 ${i}` })),
-    photos: Object.fromEntries(range(5, (i) => [`a${i}`, range(i === 0 ? 150 : 12, (j) => photo(`a${i}p${j}`, j))])),
+    photos: Object.fromEntries(range(5, (i) => [`a${i}`, range(i === 0 ? 150 : 12, (j) => (i === 1 && j % 2 ? video : photo)(`a${i}p${j}`, j))])),
   };
 }
 
@@ -60,7 +61,7 @@ function list(rows, query) {
   return { items: all.slice(offset, offset + Number(query.get("limit"))), total: all.length, income: String(sum("income")), work_minutes: sum("hours") * 60 };
 }
 
-function api(method, path, query, body) {
+function api(method, path, query, body, received) {
   if (path === "/health") return { service: "Flowfolio", version: "perf" };
   if (path.endsWith("/dashboard")) {
     const date = query.get("selected_date");
@@ -70,6 +71,14 @@ function api(method, path, query, body) {
   const gallery = path.match(/\/gallery\/(.*)$/)?.[1];
   if (gallery !== undefined) {
     const [kind, id, sub] = gallery.split("/");
+    if (kind === "video-upload") return { available: true, allowed: true, max_bytes: 2 * 1024 ** 3 };
+    if (kind === "video-uploads") {
+      if (method === "PUT") return { received: Number(query.get("offset")) + received };
+      const added = video(`new${(serial += 1)}`, 0);
+      db.photos[db.uploadAlbum].unshift(added);
+      return { added: [added], skipped: 0, album: album(db.albums.find((item) => item.id === db.uploadAlbum)) };
+    }
+    if (sub === "video-uploads") { db.uploadAlbum = id; return { upload_id: "u1", chunk_size: 1024 * 1024, received: 0 }; }
     if (kind === "photos") {
       for (const key of Object.keys(db.photos)) db.photos[key] = db.photos[key].filter((row) => !body.ids.includes(row.id));
       return { deleted: body.ids.length };
@@ -105,7 +114,8 @@ async function serve(request, response) {
   for await (const chunk of request) chunks.push(chunk);
   if (url.pathname.startsWith("/api/") || url.pathname === "/health") {
     const isJson = request.headers["content-type"]?.includes("application/json");
-    const result = api(request.method, url.pathname, url.searchParams, isJson ? JSON.parse(Buffer.concat(chunks)) : {});
+    const raw = Buffer.concat(chunks);
+    const result = api(request.method, url.pathname, url.searchParams, isJson && raw.length ? JSON.parse(raw) : {}, raw.length);
     if (result === null) { response.writeHead(204).end(); return; }
     response.writeHead(request.method === "POST" ? 201 : 200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(result));
     return;
@@ -138,6 +148,28 @@ async function makeImages(browser) {
     }, width);
     images[`/mock-img/${name}.jpg`] = Buffer.from(data, "base64");
   }
+  // 播放器用的短片（測試用的 Chromium 不含 H.264，改用瀏覽器自己錄的 WebM）。
+  const clip = await page.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 640;
+    canvas.height = 360;
+    const context = canvas.getContext("2d");
+    const recorder = new MediaRecorder(canvas.captureStream(30), { mimeType: "video/webm" });
+    const parts = [];
+    recorder.ondataavailable = (event) => parts.push(event.data);
+    recorder.start();
+    for (let frame = 0; frame < 30; frame += 1) {
+      context.fillStyle = `hsl(${frame * 12} 50% 50%)`;
+      context.fillRect(0, 0, 640, 360);
+      await new Promise((next) => setTimeout(next, 33));
+    }
+    await new Promise((stopped) => { recorder.onstop = stopped; recorder.stop(); });
+    const bytes = new Uint8Array(await new Blob(parts).arrayBuffer());
+    let binary = "";
+    for (const value of bytes) binary += String.fromCharCode(value);
+    return btoa(binary);
+  });
+  images["/mock-img/video.webm"] = Buffer.from(clip, "base64");
   await page.close();
 }
 
@@ -361,11 +393,26 @@ async function scenario(page, viewport, origin) {
   await settle();
   await measure("日常照片庫檢視器：刪除", click(page.locator(".viewer-actions").getByRole("button", { name: "刪除" })), `!$('dialog') && ${removed}`, "$('dialog button.viewer-action:disabled') || !$('dialog')");
   const chooser = page.waitForEvent("filechooser");
-  await button("⬆ 上傳照片").click();
+  await button("⬆ 上傳照片／影片").click();
   const picker = await chooser;
   const files = range(3, (i) => ({ name: `u${i}.jpg`, mimeType: "image/jpeg", buffer: images["/mock-img/view.jpg"] }));
   await measure("日常照片庫：上傳 3 張", () => picker.setFiles(files), has(".toast", "已上傳 3 張"), "$('.upload-progress')");
   await measure("日常照片庫：返回相簿格", click(button("返回相簿")), "$$('.gallery-album').length >= 5");
+
+  // 影片：第二本相簿是照片、影片交錯。
+  await measure("日常照片庫：進入含影片的相簿", click(page.locator(".gallery-album").nth(1)), "$$('.gallery-duration').length === 6 && $$('.gallery-photo img').slice(0, 9).every(shown)", "$('.gallery-album-page')");
+  const playerAt = (position) => `$('dialog[open] .viewer-counter')?.textContent === '${position} / 12' && !$('.viewer-stage video').hidden && $('.viewer-stage video').poster`;
+  const imageAt = (position) => `$('dialog[open] .viewer-counter')?.textContent === '${position} / 12' && !$('.viewer-stage img').hidden && shown($('.viewer-stage img'))`;
+  await measure("影片檢視器：從照片牆開啟影片", click(page.locator(".gallery-photo").nth(1)), playerAt(2));
+  await measure("影片檢視器：影片切到照片", click(button("下一張")), imageAt(3));
+  await measure("影片檢視器：照片切到影片", click(button("下一張")), playerAt(4));
+  await measure("影片檢視器：影片切到影片（點縮圖）", click(page.locator(".viewer-thumb").nth(5)), playerAt(6));
+  await measure("影片檢視器：關閉", click(button("關閉")), "!$('dialog')");
+  const videoChooser = page.waitForEvent("filechooser");
+  await button("⬆ 上傳照片／影片").click();
+  const videoPicker = await videoChooser;
+  await measure("日常照片庫：上傳 1 支影片", () => videoPicker.setFiles({ name: "v.mp4", mimeType: "video/mp4", buffer: Buffer.alloc(3 * 1024 * 1024, 1) }), has(".toast", "已上傳 1 支影片"), "$('.upload-progress')");
+  await measure("日常照片庫：影片相簿返回相簿格", click(button("返回相簿")), "$$('.gallery-album').length >= 5");
   await page.evaluate(() => { window.__prompt = "效能相簿"; });
   await measure("日常照片庫：新增相簿", click(button("＋ 新增相簿").first()), "$('.gallery-crumb h2')?.textContent === '效能相簿' && $('.gallery-content .empty-state')", "$('.gallery-album-page')");
   await page.evaluate(() => { window.__prompt = "改名後"; });

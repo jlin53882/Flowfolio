@@ -12,6 +12,7 @@ from pathlib import Path
 
 from ..core.config import Settings
 
+VIDEOS = ("*.mp4", "*.mov")
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -42,8 +43,19 @@ def create_backup(settings: Settings) -> dict[str, object]:
             source.backup(destination)
         media_source = settings.media_dir
         media_target = root / "media"
+        # 照片庫影片很大，不放進 ZIP（另用 scripts/windows/backup-videos.ps1 複製）；
+        # manifest 列出有哪些沒收進來，還原時才對得出缺什麼。
+        excluded = []
         if media_source.is_dir():
-            shutil.copytree(media_source, media_target)
+            shutil.copytree(media_source, media_target, ignore=shutil.ignore_patterns(*VIDEOS))
+            excluded = [
+                {
+                    "path": f"media/{path.relative_to(media_source).as_posix()}",
+                    "size": path.stat().st_size,
+                }
+                for pattern in VIDEOS
+                for path in sorted(media_source.rglob(pattern))
+            ]
         else:
             media_target.mkdir()
         files = [path for path in root.rglob("*") if path.is_file()]
@@ -52,6 +64,7 @@ def create_backup(settings: Settings) -> dict[str, object]:
             "created_at": datetime.now(UTC).isoformat(),
             "database_sha256": sha256_file(database_copy),
             "file_count": len(files),
+            "excluded_videos": excluded,
             "files": [
                 {
                     "path": path.relative_to(root).as_posix(),

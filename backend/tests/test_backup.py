@@ -35,3 +35,19 @@ def test_backup_closes_sqlite_connections(client, monkeypatch):
     for connection in opened:
         with pytest.raises(sqlite3.ProgrammingError):
             connection.execute("select 1")
+
+
+def test_backup_leaves_gallery_videos_out_and_lists_them(client):
+    folder = get_settings().media_dir / "gallery" / "a1"
+    folder.mkdir(parents=True)
+    (folder / "v.mp4").write_bytes(b"x" * 7)
+    (folder / "v.poster.jpg").write_bytes(b"poster")
+    (folder / "p.png").write_bytes(b"photo")
+
+    body = client.post("/api/v1/maintenance/backup").json()
+
+    assert body["excluded_videos"] == [{"path": "media/gallery/a1/v.mp4", "size": 7}]
+    with zipfile.ZipFile(get_settings().backup_dir / body["archive_name"]) as archive:
+        names = set(archive.namelist())
+    assert {"media/gallery/a1/v.poster.jpg", "media/gallery/a1/p.png"} <= names
+    assert "media/gallery/a1/v.mp4" not in names

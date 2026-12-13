@@ -88,7 +88,7 @@ test("側欄有照片庫，相簿格顯示名稱與張數", async ({ page }) => 
   const album = page.getByRole("button", { name: /開啟相簿「日常」/ });
   await expect(album).toContainText("3 個項目");
   await expect(album.locator("img")).toHaveCount(3);
-  await expect(page.locator(".gallery-summary")).toHaveText("共 1 個相簿、3 張照片");
+  await expect(page.locator(".gallery-summary")).toHaveText("共 1 個相簿、3 個項目");
 });
 
 test("沒有相簿時顯示空狀態並可新增相簿，新增後直接進入該相簿", async ({ page }) => {

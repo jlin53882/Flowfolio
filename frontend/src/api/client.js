@@ -30,16 +30,14 @@ export async function api(path, options = {}) {
   return payload;
 }
 
-/**
- * 上傳表單資料並回報傳送比例（0～1）。fetch 沒有上傳進度事件，所以用 XMLHttpRequest。
- * 比例到 1 代表檔案已送出，伺服器可能還在處理。
- */
-export function upload(path, body, onProgress) {
+// fetch 沒有上傳進度事件，所以上傳用 XMLHttpRequest。
+function transfer(method, path, body, { onSent, signal, headers = {} }) {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
-    request.open("POST", path);
-    request.upload.addEventListener("progress", (event) => { if (event.lengthComputable) onProgress(event.loaded / event.total); });
-    request.upload.addEventListener("load", () => onProgress(1));
+    request.open(method, path);
+    Object.entries(headers).forEach(([name, value]) => request.setRequestHeader(name, value));
+    request.upload.addEventListener("progress", onSent.progress);
+    if (onSent.load) request.upload.addEventListener("load", onSent.load);
     request.addEventListener("load", () => {
       let payload = null;
       try { payload = JSON.parse(request.responseText); } catch { /* 非 JSON 回應，依狀態碼處理 */ }
@@ -50,7 +48,30 @@ export function upload(path, body, onProgress) {
     const failed = () => reject(new Error("upload interrupted"));
     request.addEventListener("error", failed);
     request.addEventListener("abort", failed);
+    signal?.addEventListener("abort", () => request.abort(), { once: true });
     request.send(body);
+  });
+}
+
+/**
+ * 上傳表單資料並回報傳送比例（0～1）。
+ * 比例到 1 代表檔案已送出，伺服器可能還在處理。
+ */
+export function upload(path, body, onProgress) {
+  return transfer("POST", path, body, {
+    onSent: {
+      progress: (event) => { if (event.lengthComputable) onProgress(event.loaded / event.total); },
+      load: () => onProgress(1),
+    },
+  });
+}
+
+/** 送一段原始位元組並回報已送出的位元組數。 */
+export function putBytes(path, blob, onBytes, signal) {
+  return transfer("PUT", path, blob, {
+    signal,
+    headers: { "Content-Type": "application/octet-stream" },
+    onSent: { progress: (event) => onBytes(event.loaded) },
   });
 }
 
