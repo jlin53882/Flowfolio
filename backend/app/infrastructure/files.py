@@ -110,6 +110,29 @@ def mark_for_deletion(db: Session, rows: Iterable[tuple[str, str]]) -> None:
         )
 
 
+def adopt_old_markers(db: Session, settings: Settings) -> None:
+    """把先前版本記在 pending-delete/ 的待刪檔案改登記到資料庫，之後一起清。"""
+    folder = settings.resolved_data_dir / "pending-delete"
+    if not folder.is_dir():
+        return
+    markers = []
+    for marker in folder.iterdir():
+        try:
+            key = marker.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            logger.warning("待刪紀錄無法讀取：%s", marker.name)
+            continue
+        # 檔名是「圖片 ID.副檔名」或「圖片 ID.poster.jpg」。
+        mark_for_deletion(db, [(Path(key).name.split(".")[0], key)])
+        markers.append(marker)
+    db.commit()
+    discard_files(markers)
+    try:
+        folder.rmdir()
+    except OSError:
+        pass
+
+
 def purge_marked_files(db: Session, settings: Settings) -> None:
     """刪掉登記的原檔與縮圖。檔案正被開啟（Windows 刪不掉）或備份進行中時留到下次。"""
     with media_lock(settings) as acquired:

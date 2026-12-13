@@ -371,10 +371,10 @@ test("相簿清單的舊回應晚到不會蓋掉新張數；更新失敗時上�
   await upload();
   await expect.poll(() => Boolean(releaseOld)).toBe(true);
   releaseUpload();
-  await expect(page.getByText("3 個項目")).toBeVisible();
+  await expect(page.getByText("3 個項目", { exact: true })).toBeVisible();
   releaseOld();
   await page.waitForTimeout(200);
-  await expect(page.getByText("3 個項目")).toBeVisible();
+  await expect(page.getByText("3 個項目", { exact: true })).toBeVisible();
 
   await openAlbum(page);
   await upload();

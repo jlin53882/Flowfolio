@@ -4,6 +4,8 @@
 
 `backend/app/infrastructure/backup.py` 先用 SQLite `Connection.backup()` 建立一致的資料庫快照，再依「快照裡有紀錄的照片」逐張把原圖寫進 ZIP，邊寫邊算 SHA-256，不另外複製一份照片。manifest 記錄時間、檔案數、每個檔案的大小與 SHA-256，以及 `missing_files`（資料庫有紀錄、原圖卻不見的照片）。全部寫完才改成正式檔名，失敗不影響之前的備份。
 
+- **照片庫的影片（`.mp4`、`.mov`）不放進 ZIP**，也不會跟著自動備份或另存；manifest 的 `excluded_videos` 列出每支影片的路徑與大小，影片封面照樣收錄。影片請見下面的「影片備份」。
+
 - 備份期間網站可以照常使用。刪除照片會立刻生效，但原檔等備份結束才真的刪掉，所以備份裡的資料庫和照片一定對得起來。
 - 同時只會有一個備份；磁碟至少要留 2 GB，不夠就不開始。
 - `data/thumbnails` 是可重建的縮圖，不納入備份，還原後由服務自動補產。
@@ -28,6 +30,16 @@ flowchart LR
 
 結束碼：0 是完整成功；1 是沒有建立備份；2 是備份已建立，但有照片原檔遺失，或沒有成功另存。
 
+## 影片備份
+
+影片另外複製到第二顆硬碟（只新增與更新，不會刪除目的地的檔案）：
+
+```powershell
+.\scripts\windows\backup-videos.ps1 -Destination "D:\Flowfolio-videos"
+```
+
+沒有執行過這一步，影片就沒有備份；每日自動備份也不包含影片。
+
 ## 保留與另存
 
 - 當天的備份全留；之前每天留一份，連同今天共 14 天（`FLOWFOLIO_BACKUP_KEEP_DAYS`）。以天為單位，所以一天內備份再多次也不會擠掉前幾天的。
@@ -51,10 +63,16 @@ flowchart LR
    $manifest.file_count; $bad.Count; if ($manifest.PSObject.Properties['missing_files']) { $manifest.missing_files.Count } else { '舊版備份，沒有記錄' }
    ```
 
-   有照片遺失時，`$manifest.missing_files` 會列出是哪些；可改用較早的完整備份。檔名含 `T` 與 `Z` 的舊版備份沒有這項記錄，請在第 5 步多看幾本相簿確認照片都在。
+   有照片遺失時，`$manifest.missing_files` 會列出是哪些；可改用較早的完整備份。檔名含 `T` 與 `Z` 的舊版備份沒有這項記錄，請在第 6 步多看幾本相簿確認照片都在。
 
-5. 把 `.env` 的 `FLOWFOLIO_DATA_DIR` 改成新資料夾，**開一個新的 PowerShell 視窗**執行 `.\scripts\windows\start-prod.ps1`（先前自己設定的環境變數會優先於 `.env`）。確認畫面上的「資料目錄」是新資料夾，再到本機網站確認紀錄、相簿張數與照片都正確。
-6. 確認無誤後執行 `.\scripts\windows\start-public-funnel.ps1` 恢復公開，維護模式同時結束。有問題就把 `FLOWFOLIO_DATA_DIR` 改回原本的資料夾。
+5. 有影片時，把影片備份資料夾的內容複製到 `$restore\media\gallery\`，再執行下面這行；列出來的就是還缺的影片，沒有輸出代表齊全：
+
+   ```powershell
+   $manifest.excluded_videos | Where-Object { (Get-Item -LiteralPath "$restore\$($_.path)" -ErrorAction SilentlyContinue).Length -ne $_.size }
+   ```
+
+6. 把 `.env` 的 `FLOWFOLIO_DATA_DIR` 改成新資料夾，**開一個新的 PowerShell 視窗**執行 `.\scripts\windows\start-prod.ps1`（先前自己設定的環境變數會優先於 `.env`）。確認畫面上的「資料目錄」是新資料夾，再到本機網站確認紀錄、相簿張數與照片都正確。
+7. 確認無誤後執行 `.\scripts\windows\start-public-funnel.ps1` 恢復公開，維護模式同時結束。有問題就把 `FLOWFOLIO_DATA_DIR` 改回原本的資料夾。
 
 不要直接覆蓋原本的資料目錄。
 

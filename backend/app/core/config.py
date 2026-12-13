@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -19,6 +20,12 @@ class Settings(BaseSettings):
     # 備份另存的位置（建議放在另一顆磁碟）；空白代表不另存。
     backup_copy_dir: str | None = None
     backup_keep_days: int = Field(default=14, ge=1)
+    # 影片上傳（照片庫）。ffmpeg_path 可指到執行檔或資料夾；不設就從 PATH 找。
+    ffmpeg_path: str | None = None
+    video_max_bytes: int = 2 * 1024**3
+    video_quota_bytes: int = 100 * 1024**3
+    video_min_free_bytes: int = 20 * 1024**3
+    video_upload_network: Literal["tailscale", "any"] = "tailscale"
 
     model_config = SettingsConfigDict(
         env_prefix="FLOWFOLIO_",
@@ -42,6 +49,11 @@ class Settings(BaseSettings):
     @property
     def media_dir(self) -> Path:
         return self.resolved_data_dir / "media"
+
+    @property
+    def upload_dir(self) -> Path:
+        # 影片分段上傳的暫存；不在 media 裡，所以不會被備份。
+        return self.resolved_data_dir / "uploads"
 
     @property
     def thumbnail_dir(self) -> Path:

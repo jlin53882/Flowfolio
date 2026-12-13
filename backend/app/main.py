@@ -9,7 +9,7 @@ from threading import Event, Thread
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.middleware.gzip import GZipMiddleware
 
@@ -20,12 +20,13 @@ from .core.errors import DomainError, domain_error_handler
 from .db.migrate import upgrade_database
 from .db.models import Photo, PortfolioMedia
 from .db.session import get_engine
-from .infrastructure.files import purge_marked_files
+from .infrastructure.files import adopt_old_markers, purge_marked_files
 from .infrastructure.images import backfill_variants, cancel_queued_variants
 from .infrastructure.storage import RequestGuard, RequestRejected, request_rejected_handler
+from .video_uploads import cleanup_stale
 
 logger = logging.getLogger(__name__)
-PURGE_EVERY_SECONDS = 600
+PURGE_EVERY_SECONDS = 60
 
 
 def _maintain(settings: Settings, media: list, stop: Event) -> None:
@@ -50,10 +51,13 @@ async def lifespan(_: FastAPI):
     settings.resolved_data_dir.mkdir(parents=True, exist_ok=True)
     settings.media_dir.mkdir(parents=True, exist_ok=True)
     upgrade_database()
+    cleanup_stale(settings)
     with Session(get_engine()) as db:
+        adopt_old_markers(db, settings)
         media = [
             *db.execute(select(PortfolioMedia.id, PortfolioMedia.storage_key)).all(),
-            *db.execute(select(Photo.id, Photo.storage_key)).all(),
+            # 影片的縮圖來源是封面圖，不是影片本身。
+            *db.execute(select(Photo.id, func.coalesce(Photo.poster_key, Photo.storage_key))).all(),
         ]
     stop = Event()
     worker = Thread(target=_maintain, args=(settings, media, stop), daemon=True)

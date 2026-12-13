@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>手機選影片檢查</title>
+<meta name="claude:search" content="在手機上挑一支影片，查看瀏覽器實際拿到的檔案大小、編碼、解析度和拍攝時間。三個選檔按鈕比較不同的接受類型，結果可複製。檔案只在裝置上讀取。">
+<style>
+  :root { --bg: #eef4fa; --card: #fff; --ink: #122a45; --muted: #5d7188; --line: #cfdbe8; --accent: #1f5f99; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0f1a27; --card: #182637; --ink: #e8f0f8; --muted: #9db0c5; --line: #2d415a; --accent: #7db7ee; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--ink); font: 16px/1.6 "DFKai-SB", "BiauKai", system-ui, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p { margin: 0 0 12px; color: var(--muted); }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 0 0 12px; }
+  label { display: block; font-size: 18px; margin-bottom: 8px; }
+  input[type="file"] { width: 100%; font: inherit; color: inherit; }
+  dl { display: grid; grid-template-columns: 7em 1fr; gap: 2px 10px; margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 14px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  textarea { width: 100%; min-height: 180px; font: 13px/1.5 ui-monospace, monospace; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  button { font: inherit; padding: 10px 18px; border: 0; border-radius: 999px; background: var(--accent); color: var(--card); }
+</style>
+</head>
+<body>
+<main>
+  <h1>手機選影片檢查</h1>
+  <p>這頁只在您的手機上讀檔案資訊，不會上傳或儲存任何內容。三個按鈕請選<strong>同一支</strong>影片。</p>
+
+  <section>
+    <label for="a">甲：只收影片（MP4、MOV）</label>
+    <input id="a" type="file" accept="video/mp4,video/quicktime" data-test="甲 只收影片">
+  </section>
+  <section>
+    <label for="b">乙：照片和影片都收</label>
+    <input id="b" type="file" accept="image/*,video/*" data-test="乙 照片和影片">
+  </section>
+  <section>
+    <label for="c">丙：不限類型（可從「檔案」挑）</label>
+    <input id="c" type="file" data-test="丙 不限類型">
+  </section>
+
+  <section>
+    <label for="report">結果（全部測完後複製貼給 Claude）</label>
+    <textarea id="report" readonly></textarea>
+    <p><button type="button" id="copy">複製結果</button> <span id="copied" role="status"></span></p>
+  </section>
+</main>
+<script>
+// 只讀 MP4／MOV 的區塊標頭和 moov，不把整支影片讀進記憶體。
+const CONTAINERS = new Set(["moov", "trak", "mdia", "minf", "stbl", "udta"]);
+const text = (view, at, length) => String.fromCharCode(...new Uint8Array(view.buffer, view.byteOffset + at, length));
+const u64 = (view, at) => view.getUint32(at) * 2 ** 32 + view.getUint32(at + 4);
+const macDate = (seconds) => (seconds ? new Date((seconds - 2082844800) * 1000).toISOString() : "");
+
+function* boxes(view, start, end) {
+  for (let at = start; at + 8 <= end;) {
+    let size = view.getUint32(at);
+    let header = 8;
+    if (size === 1) { size = u64(view, at + 8); header = 16; }
+    else if (size === 0) size = end - at;
+    if (size < header || at + size > end) return;
+    yield { type: text(view, at + 4, 4), body: at + header, end: at + size };
+    at += size;
+  }
+}
+
+function readSample(view, box, info) {
+  const entry = box.body + 8;
+  if (entry + 86 > box.end) return;
+  info.codec = text(view, entry + 4, 4);
+  info.width = view.getUint16(entry + 32);
+  info.height = view.getUint16(entry + 34);
+  for (const child of boxes(view, entry + 86, Math.min(box.end, entry + view.getUint32(entry)))) {
+    if (child.type === "colr" && ["nclx", "nclc"].includes(text(view, child.body, 4))) {
+      const transfer = view.getUint16(child.body + 6);
+      info.hdr = transfer === 18 ? "HDR（HLG）" : transfer === 16 ? "HDR（PQ）" : "SDR";
+    }
+    if (child.type === "dvcC" || child.type === "dvvC") info.dolby = true;
+  }
+}
+
+function readMeta(view, box, info) {
+  // QuickTime 的 meta 直接接子區塊；MP4 的 meta 前面多 4 個位元組。
+  const start = text(view, box.body + 4, 4) === "hdlr" ? box.body : box.body + 4;
+  const keys = [];
+  for (const child of boxes(view, start, box.end)) {
+    if (child.type === "keys") {
+      let at = child.body + 8;
+      for (let i = 0; i < view.getUint32(child.body + 4) && at + 8 <= child.end; i += 1) {
+        const size = view.getUint32(at);
+        if (size < 8) break;
+        keys.push(text(view, at + 8, size - 8));
+        at += size;
+      }
+    }
+    if (child.type === "ilst") {
+      for (const item of boxes(view, child.body, child.end)) {
+        const name = keys[view.getUint32(item.body - 4) - 1];
+        if (!name) continue;
+        if (name.includes("location")) info.location = true;
+        for (const data of boxes(view, item.body, item.end)) {
+          if (data.type === "data" && name === "com.apple.quicktime.creationdate") info.appleDate = text(view, data.body + 8, data.end - data.body - 8);
+        }
+      }
+    }
+  }
+}
+
+function walk(view, start, end, info, track) {
+  for (const box of boxes(view, start, end)) {
+    if (box.type === "mvhd") {
+      const long = view.getUint8(box.body) === 1;
+      info.created = macDate(long ? u64(view, box.body + 4) : view.getUint32(box.body + 4));
+      const scale = view.getUint32(box.body + (long ? 20 : 12));
+      const duration = long ? u64(view, box.body + 24) : view.getUint32(box.body + 16);
+      info.duration = scale ? duration / scale : 0;
+    } else if (box.type === "hdlr" && track && box.end - box.body >= 12) {
+      const kind = text(view, box.body + 8, 4);
+      if (kind === "vide" || kind === "soun") track.kind = kind;
+    } else if (box.type === "stsd" && track?.kind === "vide") readSample(view, box, info);
+    else if (box.type === "meta") readMeta(view, box, info);
+    else if (box.type === "©xyz" || box.type === "loci") info.location = true;
+    else if (CONTAINERS.has(box.type)) walk(view, box.body, box.end, info, box.type === "trak" ? {} : track);
+  }
+}
+
+async function inspect(file) {
+  const info = {};
+  let offset = 0;
+  let sawData = false;
+  for (let count = 0; offset + 8 <= file.size && count < 100; count += 1) {
+    const head = new DataView(await file.slice(offset, offset + 16).arrayBuffer());
+    let size = head.getUint32(0);
+    let header = 8;
+    const type = text(head, 4, 4);
+    if (size === 1) { size = u64(head, 8); header = 16; }
+    else if (size === 0) size = file.size - offset;
+    if (size < header) break;
+    if (type === "ftyp") info.brand = text(new DataView(await file.slice(offset + header, offset + header + 4).arrayBuffer()), 0, 4);
+    if (type === "mdat") sawData = true;
+    if (type === "moov" && size < 64 * 1024 * 1024) {
+      const view = new DataView(await file.slice(offset + header, offset + size).arrayBuffer());
+      walk(view, 0, view.byteLength, info, null);
+      info.index = sawData ? "在檔尾" : "在檔頭";
+    }
+    offset += size;
+  }
+  return info;
+}
+
+const CODECS = { hvc1: "HEVC", hev1: "HEVC", dvh1: "HEVC（Dolby Vision）", avc1: "H.264", av01: "AV1", mp4v: "MPEG-4", vp09: "VP9" };
+
+function rows(file, info) {
+  return [
+    ["檔名", file.name],
+    ["大小", `${(file.size / 1e6).toFixed(1)} MB（${file.size} 位元組）`],
+    ["回報類型", file.type || "（空白）"],
+    ["容器", info.brand ?? "讀不到（可能不是 MP4／MOV）"],
+    ["編碼", info.codec ? `${CODECS[info.codec] ?? "其他"}（${info.codec}）` : "讀不到"],
+    ["解析度", info.width ? `${info.width} × ${info.height}` : "讀不到"],
+    ["片長", info.duration ? `${info.duration.toFixed(1)} 秒` : "讀不到"],
+    ["動態範圍", info.hdr ? `${info.hdr}${info.dolby ? "＋Dolby Vision" : ""}` : "未標示"],
+    ["拍攝時間", info.appleDate || "（沒有 Apple 拍攝時間）"],
+    ["容器時間", info.created || "（沒有）"],
+    ["含拍攝地點", info.location ? "有" : "沒有"],
+    ["索引位置", info.index ?? "讀不到"],
+    ["檔案時間", new Date(file.lastModified).toISOString()],
+  ];
+}
+
+// 真的載入一個畫格看看；只看瀏覽器自己宣稱支援並不準。
+function canPlay(file) {
+  return new Promise((resolve) => {
+    const video = document.createElement("video");
+    const url = URL.createObjectURL(file);
+    const done = (answer) => { clearTimeout(timer); video.removeAttribute("src"); video.load(); URL.revokeObjectURL(url); resolve(answer); };
+    const timer = setTimeout(() => done("10 秒內沒有回應（不確定）"), 10000);
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.onloadeddata = () => done(video.videoWidth ? "可以（畫面有解出來）" : "只有聲音，畫面解不出來");
+    video.onloadedmetadata = () => { if (video.videoWidth) video.currentTime = 0.1; };
+    video.onerror = () => done("不行");
+    video.src = url;
+    video.load();
+  });
+}
+
+const results = new Map();
+if (typeof document !== "undefined") {
+  document.querySelectorAll('input[type="file"]').forEach((input) => {
+    input.addEventListener("change", async () => {
+      const file = input.files[0];
+      if (!file) return;
+      let list;
+      try { list = [...rows(file, await inspect(file)), ["本機能否播放", await canPlay(file)]]; } catch (error) { list = [["檔名", file.name], ["錯誤", String(error)]]; }
+      const host = input.closest("section");
+      host.querySelector("dl")?.remove();
+      const table = document.createElement("dl");
+      for (const [key, value] of list) {
+        table.append(Object.assign(document.createElement("dt"), { textContent: key }), Object.assign(document.createElement("dd"), { textContent: value }));
+      }
+      host.append(table);
+      results.set(input.dataset.test, list);
+      document.querySelector("#report").value = [navigator.userAgent, ...[...results].map(([test, items]) => `\n【${test}】\n${items.map(([key, value]) => `${key}：${value}`).join("\n")}`)].join("\n");
+    });
+  });
+  document.querySelector("#copy").addEventListener("click", async () => {
+    const box = document.querySelector("#report");
+    box.select();
+    try { await navigator.clipboard.writeText(box.value); document.querySelector("#copied").textContent = "已複製"; }
+    catch { document.querySelector("#copied").textContent = "請長按上面的文字自行複製"; }
+  });
+}
+</script>
+</body>
+</html>

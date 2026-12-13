@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Iterable
 from datetime import date
 from typing import Any
 
@@ -37,9 +38,10 @@ _write_lock = threading.Lock()
 
 def photo_to_dict(photo: Photo) -> dict[str, Any]:
     base = f"/api/v1/gallery/photos/{photo.id}/file"
-    return {
+    data = {
         "id": photo.id,
         "album_id": photo.album_id,
+        "kind": photo.kind,
         "original_name": photo.original_name,
         "mime_type": photo.mime_type,
         "size_bytes": photo.size_bytes,
@@ -47,6 +49,15 @@ def photo_to_dict(photo: Photo) -> dict[str, Any]:
         "url": base,
         **{f"{name}_url": f"{base}?variant={name}" for name in ("thumb", "card", "view")},
     }
+    if photo.kind == "video":
+        data.update(
+            duration_ms=photo.duration_ms,
+            width=photo.width,
+            height=photo.height,
+            video_codec=photo.video_codec,
+            play_url=f"{base}?variant=play",
+        )
+    return data
 
 
 def _newest_first(query):
@@ -120,24 +131,30 @@ def rename_album(db: Session, album_id: str, name: str) -> dict[str, Any]:
     return album_to_dict(db, album)
 
 
+def _files(photos: Iterable[Photo]) -> list[tuple[str, str]]:
+    """(照片 ID, 檔案 key)：原檔，影片還有封面圖。"""
+    return [
+        (photo.id, key) for photo in photos for key in (photo.storage_key, photo.poster_key) if key
+    ]
+
+
 def delete_album(
     db: Session, settings: Settings, album_id: str, expected_version: str | None
 ) -> None:
-    """刪除相簿與全部照片；expected_version 是使用者看過的內容版本，沒有提供或和現況不同就不刪。"""
+    """刪除相簿與全部內容；expected_version 是使用者看過的內容版本，沒有提供或和現況不同就不刪。"""
     with _write_lock:
         album = get_album(db, album_id)
-        rows = db.execute(
-            select(Photo.id, Photo.storage_key).where(Photo.album_id == album_id)
-        ).all()
+        photos = db.scalars(select(Photo).where(Photo.album_id == album_id)).all()
         if expected_version is None:  # 更新前就開著的舊頁面
             raise DomainError("頁面已更新，請重新整理後再刪除相簿", 409, "album_changed")
         if expected_version != album_version(db, album_id):
+            unit = "個項目" if any(photo.kind == "video" for photo in photos) else "張照片"
             raise DomainError(
-                f"相簿內容剛才有變動，現在有 {len(rows)} 張照片，請重新確認",
+                f"相簿內容剛才有變動，現在有 {len(photos)} {unit}，請重新確認",
                 409,
                 "album_changed",
             )
-        mark_for_deletion(db, rows)
+        mark_for_deletion(db, _files(photos))
         db.delete(album)
         db.commit()
     purge_marked_files(db, settings)
@@ -156,7 +173,7 @@ def page_photos(db: Session, album_id: str, limit: int, offset: int) -> dict[str
 def delete_photos(db: Session, settings: Settings, ids: list[str]) -> int:
     with _write_lock:
         photos = db.scalars(select(Photo).where(Photo.id.in_(set(ids)))).all()
-        mark_for_deletion(db, [(photo.id, photo.storage_key) for photo in photos])
+        mark_for_deletion(db, _files(photos))
         for photo in photos:
             db.delete(photo)
         db.commit()
@@ -190,7 +207,7 @@ def get_photo(db: Session, photo_id: str) -> Photo:
     return photo
 
 
-def _commit_new_photos(
+def commit_new_photos(
     db: Session, settings: Settings, album_id: str, photos: list[Photo]
 ) -> list[Photo]:
     """寫入照片紀錄並回傳真正新增的那些；重複的檔案刪掉，不建立紀錄。"""
@@ -207,7 +224,7 @@ def _commit_new_photos(
         added, repeated = split_identical(settings.media_dir, photos, stored_keys)
         db.add_all(added)
         db.commit()
-    discard_files(settings.media_dir / photo.storage_key for photo in repeated)
+    discard_files(settings.media_dir / key for _, key in _files(repeated))
     return added
 
 
@@ -242,7 +259,7 @@ async def add_photos(
         for image in images
     ]
     try:
-        added = await run_in_threadpool(_commit_new_photos, db, settings, album_id, photos)
+        added = await run_in_threadpool(commit_new_photos, db, settings, album_id, photos)
     except Exception:
         discard_files(image.path for image in images)
         raise

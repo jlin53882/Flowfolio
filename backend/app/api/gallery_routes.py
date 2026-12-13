@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
@@ -26,7 +26,16 @@ from ..gallery import (
     photo_to_dict,
     rename_album,
 )
-from ..schemas import AlbumWrite, PhotoDelete
+from ..schemas import AlbumWrite, PhotoDelete, VideoUploadCreate
+from ..video_uploads import (
+    append_chunk,
+    cancel_upload,
+    capability,
+    complete_upload,
+    create_upload,
+    require_allowed,
+    upload_status,
+)
 from .image_response import image_response
 
 router = APIRouter(prefix="/api/v1/gallery")
@@ -106,6 +115,51 @@ async def upload_photos(
     }
 
 
+@router.get("/video-upload")
+def read_video_capability(request: Request):
+    """目前這個連線能不能傳影片，以及單支上限。"""
+    return JSONResponse(capability(request, get_settings()))
+
+
+@router.post("/albums/{album_id}/video-uploads", status_code=201)
+def start_video_upload(
+    album_id: str, payload: VideoUploadCreate, request: Request, db: Session = Depends(get_db)
+):
+    settings = get_settings()
+    require_allowed(request, settings)
+    return create_upload(db, settings, album_id, payload.filename, payload.size)
+
+
+@router.get("/video-uploads/{upload_id}")
+def read_video_upload(upload_id: str, request: Request):
+    settings = get_settings()
+    require_allowed(request, settings)
+    return JSONResponse(upload_status(settings, upload_id))
+
+
+@router.put("/video-uploads/{upload_id}")
+async def write_video_chunk(upload_id: str, request: Request, offset: int = Query(ge=0)):
+    """請求本文就是原始位元組，從 offset 接上。"""
+    settings = get_settings()
+    require_allowed(request, settings)
+    return await append_chunk(settings, upload_id, offset, request.stream())
+
+
+@router.post("/video-uploads/{upload_id}/complete", status_code=201)
+def finish_video_upload(upload_id: str, request: Request, db: Session = Depends(get_db)):
+    settings = get_settings()
+    require_allowed(request, settings)
+    return complete_upload(db, settings, upload_id)
+
+
+@router.delete("/video-uploads/{upload_id}", status_code=204)
+def abort_video_upload(upload_id: str, request: Request):
+    settings = get_settings()
+    require_allowed(request, settings)
+    cancel_upload(settings, upload_id)
+    return Response(status_code=204)
+
+
 @router.post("/photos/delete")
 def remove_photos(payload: PhotoDelete, db: Session = Depends(get_db)):
     return {"deleted": delete_photos(db, get_settings(), payload.ids)}
@@ -114,7 +168,7 @@ def remove_photos(payload: PhotoDelete, db: Session = Depends(get_db)):
 @router.get("/photos/{photo_id}/file")
 async def read_photo_file(
     photo_id: str,
-    variant: Literal["thumb", "card", "view"] | None = None,
+    variant: Literal["thumb", "card", "view", "play"] | None = None,
     db: Session = Depends(get_db),
 ):
     return await image_response(db, get_photo, photo_id, variant)

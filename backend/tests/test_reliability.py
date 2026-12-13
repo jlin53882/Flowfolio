@@ -292,13 +292,13 @@ def test_album_deleted_during_upload_leaves_no_files(client, monkeypatch):
     from app import gallery
 
     album = make_album(client)
-    real = gallery._commit_new_photos
+    real = gallery.commit_new_photos
 
     def delete_first(*args):
         assert remove_album(client, album["id"]).status_code == 204
         return real(*args)
 
-    monkeypatch.setattr(gallery, "_commit_new_photos", delete_first)
+    monkeypatch.setattr(gallery, "commit_new_photos", delete_first)
     response = upload(client, album["id"], ("a.png", png(), "image/png"))
     assert response.status_code == 404
     assert media_files() == []

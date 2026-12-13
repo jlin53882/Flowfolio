@@ -11,6 +11,8 @@ if (-not (Test-Path (Join-Path $Root "frontend\dist\index.html"))) {
     throw "找不到前端編譯輸出，請先執行 scripts/windows/build-web.ps1"
 }
 
+# 升級 ffmpeg 後資料夾會換名字；還沒重新登入的程式拿到的是舊 PATH，這裡補上目前的設定。
+$env:Path = @($env:Path, [Environment]::GetEnvironmentVariable("Path", "Machine"), [Environment]::GetEnvironmentVariable("Path", "User")) -join ";"
 uv run alembic upgrade head
 if ($LASTEXITCODE -ne 0) {
     throw "資料庫更新失敗，服務沒有啟動。"

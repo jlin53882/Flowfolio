@@ -158,3 +158,8 @@ class AlbumWrite(StrictModel):
 
 class PhotoDelete(StrictModel):
     ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class VideoUploadCreate(StrictModel):
+    filename: str = Field(min_length=1, max_length=255)
+    size: int = Field(gt=0)

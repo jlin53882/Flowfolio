@@ -73,14 +73,32 @@ def _prune(directory: Path, keep_days: int, newest: Path | None = None) -> None:
                 logger.warning("過期的備份無法刪除：%s", path.name, exc_info=True)
 
 
-def _media_rows(database: sqlite3.Connection) -> list[tuple[str, int]]:
-    # 升級前要先備份，所以舊版資料庫（還沒有照片庫）也要能備份。
+def _media_rows(database: sqlite3.Connection) -> tuple[list[tuple[str, int]], list[dict]]:
+    """要放進備份的 (檔案 key, 大小)，以及不放進備份的影片。
+
+    照片庫影片很大，另用 scripts/windows/backup-videos.ps1 複製；清單記下有哪些，
+    還原時才對得出缺什麼。影片的封面圖照樣收錄。
+    """
+    # 升級前要先備份，所以舊版資料庫（還沒有照片庫或影片）也要能備份。
     tables = {row[0] for row in database.execute("SELECT name FROM sqlite_master")}
-    rows = []
-    for table in ("portfolio_media", "photos"):
-        if table in tables:
-            rows += database.execute(f"SELECT storage_key, size_bytes FROM {table}").fetchall()
-    return rows
+    rows: list[tuple[str, int]] = []
+    videos: list[dict] = []
+    if "portfolio_media" in tables:
+        rows += database.execute("SELECT storage_key, size_bytes FROM portfolio_media").fetchall()
+    if "photos" in tables:
+        columns = {row[1] for row in database.execute("PRAGMA table_info(photos)")}
+        if "kind" not in columns:
+            rows += database.execute("SELECT storage_key, size_bytes FROM photos").fetchall()
+        else:
+            query = "SELECT storage_key, size_bytes, kind, poster_key FROM photos ORDER BY id"
+            for key, size, kind, poster in database.execute(query):
+                if kind != "video":
+                    rows.append((key, size))
+                    continue
+                videos.append({"path": f"media/{key}", "size": size})
+                if poster:
+                    rows.append((poster, 0))  # 封面很小，檢查空間時不計
+    return rows, videos
 
 
 def _add_file(archive: zipfile.ZipFile, source: BinaryIO, path: Path, name: str) -> dict:
@@ -136,7 +154,7 @@ def _create_backup(settings: Settings) -> dict[str, object]:
                 closing(sqlite3.connect(database_copy)) as destination,
             ):
                 source.backup(destination)
-                media = _media_rows(destination)
+                media, videos = _media_rows(destination)
             ensure_free_space(settings.backup_dir, database_size + sum(size for _, size in media))
             with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:
                 with database_copy.open("rb") as handle:
@@ -157,6 +175,7 @@ def _create_backup(settings: Settings) -> dict[str, object]:
                     "file_count": len(files),
                     "files": files,
                     "missing_files": missing,
+                    "excluded_videos": videos,
                 }
                 archive.writestr(
                     "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2)

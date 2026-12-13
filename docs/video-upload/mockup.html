@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>照片庫影片功能畫面範本</title>
+<meta name="claude:search" content="照片庫加入影片功能的靜態畫面範本：照片牆上的影片標記、播放畫面、播不了時的提示、分段上傳進度。以手機寬度呈現，內容全是假資料。">
+<style>
+  :root { --ink: #1d3851; --muted: #5d748a; --page: #e8f3f9; --card: #fff; --teal: #228bb4; --line: rgba(75, 119, 148, .28); }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px 12px 40px; background: var(--page); color: var(--ink); font: 16px/1.5 "標楷體", "DFKai-SB", "BiauKai", serif; }
+  header { max-width: 760px; margin: 0 auto 20px; }
+  h1 { margin: 0 0 4px; font-size: 24px; }
+  header p { margin: 0; color: var(--muted); }
+  .screens { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 28px; }
+  figure { width: 100%; max-width: 390px; margin: 0; }
+  figcaption { margin: 0 4px 8px; font-size: 18px; }
+  figcaption small { display: block; color: var(--muted); font-size: 14px; }
+  .phone { overflow: hidden; border: 1px solid var(--line); border-radius: 30px; background: #f4f9fc; box-shadow: 0 14px 34px rgba(3, 10, 24, .2); }
+  .dark { background: #000; color: #fff; }
+  button { font: inherit; }
+
+  .wall { padding: 16px 10px 18px; }
+  .crumb { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .round { flex: 0 0 auto; width: 44px; height: 44px; border: 1px solid var(--line); border-radius: 50%; background: var(--card); color: var(--ink); font-size: 20px; }
+  .crumb h2 { margin: 0; font-size: 22px; }
+  .actions { display: flex; gap: 8px; margin-bottom: 8px; }
+  .btn { min-height: 44px; padding: 0 18px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--ink); }
+  .btn.primary { border-color: var(--teal); background: var(--teal); color: #fff; }
+  .day { margin: 16px 2px 8px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; }
+  .tile { position: relative; aspect-ratio: 1; }
+  .badge { position: absolute; right: 5px; bottom: 5px; padding: 1px 7px; border-radius: 999px; background: rgba(0, 0, 0, .62); color: #fff; font: 13px/1.6 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+
+  /* 假照片：漸層代替，不含任何真實內容 */
+  .p1 { background: linear-gradient(160deg, #9fd0e8 0 45%, #6aa77a 46% 70%, #3f7350 71%); }
+  .p2 { background: radial-gradient(circle at 68% 30%, #ffe7a8 0 14%, transparent 15%), linear-gradient(#f6a66f, #8a5a8e 62%, #2f3a63); }
+  .p3 { background: radial-gradient(circle at 50% 62%, #d98a4e 0 26%, transparent 27%), linear-gradient(135deg, #efe3d0, #cbb79c); }
+  .p4 { background: linear-gradient(#bfe3f5 0 55%, #2f7fa6 56% 80%, #e8d3a2 81%); }
+  .p5 { background: repeating-linear-gradient(115deg, #557a5a 0 14px, #6f9870 14px 28px); }
+  .p6 { background: radial-gradient(circle at 35% 40%, #f2b8c6 0 18%, transparent 19%), radial-gradient(circle at 66% 62%, #f7d0da 0 22%, transparent 23%), #7fa07a; }
+
+  .viewer { display: grid; grid-template-rows: auto 1fr auto auto; min-height: 700px; }
+  .top { display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; gap: 12px; padding: 14px 14px 8px; text-align: center; }
+  .top .close { width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(255, 255, 255, .16); color: #fff; font-size: 26px; }
+  .top small { display: block; color: rgba(255, 255, 255, .7); font-size: 14px; }
+  .stage { position: relative; display: flex; flex-direction: column; justify-content: center; }
+  .video { position: relative; aspect-ratio: 16 / 9; width: 100%; }
+  .bigplay { position: absolute; inset: 0; margin: auto; width: 66px; height: 66px; border: 0; border-radius: 50%; background: rgba(0, 0, 0, .55); color: #fff; font-size: 24px; }
+  .controls { position: absolute; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 8px; padding: 16px 10px 8px; background: linear-gradient(transparent, rgba(0, 0, 0, .75)); font: 12px system-ui, sans-serif; }
+  .controls input { width: 100%; accent-color: #fff; }
+  .nav { position: absolute; top: calc(50% - 22px); width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(255, 255, 255, .18); color: #fff; font-size: 24px; }
+  .nav.prev { left: 10px; }
+  .nav.next { right: 10px; }
+  .strip { display: flex; justify-content: center; gap: 8px; padding: 8px 14px 0; }
+  .thumb { position: relative; width: 56px; height: 56px; border: 2px solid transparent; border-radius: 8px; opacity: .6; }
+  .thumb.on { border-color: #fff; opacity: 1; }
+  .thumb .badge { right: 2px; bottom: 2px; padding: 0 4px; font-size: 10px; }
+  .foot { display: flex; justify-content: space-around; padding: 12px 14px 18px; }
+  .foot span { display: grid; justify-items: center; gap: 4px; min-width: 72px; }
+  .cant { display: grid; justify-items: center; gap: 12px; padding: 22px 18px 0; text-align: center; }
+  .cant p { margin: 0; color: rgba(255, 255, 255, .85); }
+  .cant .btn { border-color: #fff; background: #fff; color: #000; display: inline-grid; place-items: center; }
+
+  .states { display: grid; gap: 14px; padding: 16px 14px 20px; }
+  .states h3 { margin: 6px 2px -6px; color: var(--muted); font-size: 14px; font-weight: normal; }
+  .progress { display: grid; gap: 8px; padding: 12px 15px; border-radius: 11px; background: rgb(24, 56, 84); color: #fff; }
+  .row { display: flex; justify-content: space-between; gap: 12px; }
+  .progress small { font-size: 14px; }
+  .progress progress { width: 100%; height: 8px; accent-color: #5cc2ea; }
+  .cancel { justify-self: end; min-height: 44px; padding: 0 14px; border: 1px solid rgba(255, 255, 255, .5); border-radius: 999px; background: none; color: #fff; }
+  .toast { padding: 12px 15px; border-radius: 11px; background: rgb(60, 128, 184); color: #fff; }
+  .toast.error { background: rgb(160, 70, 88); }
+</style>
+</head>
+<body>
+<header>
+  <h1>照片庫影片功能：畫面範本</h1>
+  <p>靜態示意，按鈕不會動作，內容全是假資料。請看版面、標記和文字是否合意。</p>
+</header>
+
+<main class="screens">
+  <figure>
+    <figcaption>1. 照片牆<small>影片和照片混排，右下角「▶ 片長」</small></figcaption>
+    <div class="phone wall">
+      <div class="crumb"><button class="round" type="button" aria-label="返回">‹</button><h2>日常生活</h2></div>
+      <div class="actions"><button class="btn primary" type="button">上傳照片／影片</button><button class="btn" type="button">選取</button></div>
+      <div class="day">12 月 13 日　週日</div>
+      <div class="grid">
+        <div class="tile p1"></div>
+        <div class="tile p2"><span class="badge">▶ 0:42</span></div>
+        <div class="tile p3"></div>
+        <div class="tile p4"><span class="badge">▶ 12:05</span></div>
+        <div class="tile p5"></div>
+      </div>
+      <div class="day">12 月 11 日　週五</div>
+      <div class="grid">
+        <div class="tile p6"></div>
+        <div class="tile p3"><span class="badge">▶ 0:08</span></div>
+        <div class="tile p1"></div>
+        <div class="tile p4"></div>
+      </div>
+    </div>
+  </figure>
+
+  <figure>
+    <figcaption>2. 播放畫面<small>沿用現有全螢幕檢視器；進度條可拖曳（實作時用手機內建控制列）</small></figcaption>
+    <div class="phone dark viewer">
+      <div class="top"><button class="close" type="button" aria-label="關閉">×</button><div>12 月 13 日<small>2 / 5</small></div><span></span></div>
+      <div class="stage">
+        <div class="video p2">
+          <button class="bigplay" type="button" aria-label="播放">▶</button>
+          <div class="controls"><span>0:13</span><input type="range" min="0" max="42" value="13" aria-label="播放進度"><span>0:42</span><span aria-hidden="true">⛶</span></div>
+        </div>
+        <button class="nav prev" type="button" aria-label="上一個">‹</button>
+        <button class="nav next" type="button" aria-label="下一個">›</button>
+      </div>
+      <div class="strip">
+        <div class="thumb p1"></div>
+        <div class="thumb p2 on"><span class="badge">▶</span></div>
+        <div class="thumb p3"></div>
+        <div class="thumb p4"><span class="badge">▶</span></div>
+        <div class="thumb p5"></div>
+      </div>
+      <div class="foot"><span>⬇<em style="font-style:normal">下載原檔（186 MB）</em></span><span>🗑<em style="font-style:normal">刪除</em></span></div>
+    </div>
+  </figure>
+
+  <figure>
+    <figcaption>3. 這台裝置播不了<small>例如沒有 HEVC 硬體解碼的電腦或手機</small></figcaption>
+    <div class="phone dark viewer">
+      <div class="top"><button class="close" type="button" aria-label="關閉">×</button><div>12 月 13 日<small>4 / 5</small></div><span></span></div>
+      <div class="stage">
+        <div class="video p4" style="opacity:.45"></div>
+        <div class="cant">
+          <p>這個瀏覽器播不了這支影片的格式（HEVC）。<br>原檔完好，可以下載後用手機播放。</p>
+          <button class="btn" type="button">下載原檔（1.4 GB）</button>
+        </div>
+      </div>
+      <div class="strip">
+        <div class="thumb p3"></div>
+        <div class="thumb p4 on"><span class="badge">▶</span></div>
+        <div class="thumb p5"></div>
+      </div>
+      <div class="foot"><span>⬇<em style="font-style:normal">下載原檔</em></span><span>🗑<em style="font-style:normal">刪除</em></span></div>
+    </div>
+  </figure>
+
+  <figure>
+    <figcaption>4. 上傳進度與訊息<small>沿用現有的上傳進度卡</small></figcaption>
+    <div class="phone states">
+      <h3>傳送中</h3>
+      <div class="progress">
+        <div class="row"><strong>日常生活（3 張照片、1 支影片）</strong><span>42%</span></div>
+        <progress max="100" value="42">42%</progress>
+        <small>已完成 3／4 個・24.6 MB/s・約剩 38 秒</small>
+        <button class="cancel" type="button">取消影片</button>
+      </div>
+      <h3>斷線</h3>
+      <div class="progress">
+        <div class="row"><strong>日常生活（1 支影片）</strong><span>68%</span></div>
+        <progress max="100" value="68">68%</progress>
+        <small>連線中斷。網路恢復後從 68% 繼續，請不要關閉這個頁面。</small>
+        <button class="cancel" type="button">取消影片</button>
+      </div>
+      <h3>傳完後</h3>
+      <div class="progress">
+        <div class="row"><strong>日常生活（1 支影片）</strong><span>伺服器處理中…</span></div>
+        <progress></progress>
+        <small>已完成 0／1 個</small>
+      </div>
+      <h3>訊息</h3>
+      <div class="toast">已上傳 3 張照片、1 支影片</div>
+      <div class="toast">這支影片相簿裡已經有了</div>
+      <div class="toast error">「IMG_0007.MOV」超過單支上限 2 GB。</div>
+      <div class="toast error">硬碟空間不足，目前最多還能傳 800 MB 的影片。</div>
+      <div class="toast error">影片要開啟 Tailscale 才能上傳（照片不受影響）。</div>
+    </div>
+  </figure>
+</main>
+</body>
+</html>

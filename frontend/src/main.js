@@ -1138,16 +1138,28 @@ function uploadProgress(title, totalBytes) {
   const detail = el("span", { className: "upload-detail" });
   const node = el("div", { className: "upload-progress" }, [el("div", { className: "upload-title" }, [el("strong", { text: title }), status]), bar, detail]);
   area.append(node);
-  const started = performance.now();
+  // 速度從這個時間點和比例起算；斷線等待後重新起算，剩餘時間才不會被停頓拖長。
+  let started = performance.now();
+  let startFraction = 0;
+  let wasWaiting = false;
   uploadsRunning += 1;
   holdScreen();
   return {
-    update(fraction, note = "") {
+    addCancel(label, onCancel) {
+      const cancel = el("button", { className: "upload-cancel", type: "button", text: label });
+      cancel.addEventListener("click", onCancel);
+      node.append(cancel);
+      return () => cancel.remove();
+    },
+    update(fraction, note = "", waiting = false) {
+      if (wasWaiting && !waiting) { started = performance.now(); startFraction = fraction; }
+      wasWaiting = waiting;
       const seconds = (performance.now() - started) / 1000;
       const parts = note ? [note] : [];
+      const moved = fraction - startFraction;
       // 剛開始的數字跳動很大，傳了 2 秒後才顯示速度和剩餘時間。
-      if (seconds >= 2 && fraction > 0 && fraction < 1) {
-        parts.push(speedText((fraction * totalBytes) / seconds), `約剩 ${durationText((seconds * (1 - fraction)) / fraction)}`);
+      if (!waiting && seconds >= 2 && moved > 0 && fraction < 1) {
+        parts.push(speedText((moved * totalBytes) / seconds), `約剩 ${durationText((seconds * (1 - fraction)) / moved)}`);
       }
       detail.textContent = parts.join("・");
       if (fraction >= 1) {
@@ -1267,10 +1279,17 @@ function renderPortfolioDetail(host, item, { back, edit, remove, addPhotos }) {
   host.append(grid);
 }
 
+const fileSizeText = (bytes) => {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  return bytes >= 1024 ** 2 ? `${Math.round(bytes / 1024 ** 2)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+};
+
 // 全螢幕檢視器（作品集與照片庫共用）：黑底、上方返回鈕與標題、下方操作列，
 // 可左右方向鍵、滑動或縮圖列切換。options.title(item) 決定標題；options.onDelete(item) 有給才顯示「刪除」。
+// item.kind 是 "video" 時改用播放器（只有照片庫有影片）。
 function openImageViewer(media, index, options = {}) {
   let current = index;
+  const isVideo = (item) => item.kind === "video";
   const dialog = el("dialog", { className: "image-dialog", "aria-label": "圖片檢視" });
   const image = el("img", {});
   const title = el("strong", { className: "viewer-title-text" });
@@ -1278,15 +1297,59 @@ function openImageViewer(media, index, options = {}) {
   const strip = el("div", { className: "viewer-strip" });
   const thumbs = media.map((item, position) => {
     const thumb = el("button", { className: "viewer-thumb", type: "button", "aria-label": `第 ${position + 1} 張` }, [el("img", { src: item.thumb_url || item.url, alt: "", loading: "lazy", decoding: "async" })]);
+    if (isVideo(item)) thumb.append(el("span", { className: "viewer-thumb-play", "aria-hidden": "true", text: "▶" }));
     thumb.addEventListener("click", () => show(position));
     thumb.addEventListener("pointerdown", () => preloadImage(item.view_url));
     strip.append(thumb);
     return thumb;
   });
   const viewUrl = (item) => item.view_url || item.url;
-  const download = el("a", { className: "viewer-action" }, [el("span", { className: "viewer-action-icon", "aria-hidden": "true", text: "⬇" }), el("span", { text: "下載原圖" })]);
+  const downloadText = el("span", { text: "下載原圖" });
+  const download = el("a", { className: "viewer-action" }, [el("span", { className: "viewer-action-icon", "aria-hidden": "true", text: "⬇" }), downloadText]);
+
+  // 整個檢視器只用一個 <video>：切走就卸載，前後支影片不預載。
+  const video = el("video", { controls: "", playsinline: "", preload: "metadata", hidden: "", "aria-label": "影片播放器" });
+  const noticeText = el("p", { role: "status" });
+  const noticeLink = el("a", { className: "viewer-cant-download" });
+  const notice = el("div", { className: "viewer-cant", hidden: "" }, [noticeText, noticeLink]);
+  function stopVideo() {
+    if (!video.hasAttribute("src")) return;
+    video.pause();
+    video.removeAttribute("src");
+    video.removeAttribute("poster");
+    video.load();
+  }
+  function cannotPlay(networkFailed) {
+    if (!video.hasAttribute("src")) return;
+    const item = media[current];
+    const format = item.video_codec === "hevc" ? "（HEVC）" : "";
+    noticeText.textContent = networkFailed
+      ? "影片載入失敗，請檢查網路後重新打開。"
+      : `這個瀏覽器播不了這支影片的格式${format}。原檔完好，可以下載後用手機播放。`;
+    noticeLink.textContent = `下載原檔（${fileSizeText(item.size_bytes)}）`;
+    noticeLink.href = item.url;
+    noticeLink.setAttribute("download", item.original_name);
+    video.hidden = true;
+    notice.hidden = false;
+  }
+  video.addEventListener("error", () => cannotPlay(video.error?.code === 2));
+  // 有些瀏覽器解不出畫面只放得出聲音，不會丟錯誤。
+  video.addEventListener("loadedmetadata", () => { if (!video.videoWidth) cannotPlay(false); });
+
+  function showVideo(item) {
+    stopVideo();
+    image.hidden = true;
+    image.removeAttribute("src");
+    delete image.dataset.loading;
+    video.hidden = false;
+    video.poster = viewUrl(item);
+    video.src = item.play_url;
+  }
   // 大圖還沒到之前先顯示小圖，切換時畫面立刻有回應；到齊後預載前後兩張。
   function showImage(item) {
+    stopVideo();
+    video.hidden = true;
+    image.hidden = false;
     const loader = new Image();
     loader.src = viewUrl(item);
     const finish = () => {
@@ -1303,11 +1366,15 @@ function openImageViewer(media, index, options = {}) {
   }
   function show(position) {
     current = (position + media.length) % media.length;
-    showImage(media[current]);
-    image.alt = media[current].original_name;
-    download.href = media[current].url;
-    download.setAttribute("download", media[current].original_name);
-    title.textContent = options.title?.(media[current]) || "";
+    const item = media[current];
+    notice.hidden = true;
+    if (isVideo(item)) showVideo(item);
+    else showImage(item);
+    image.alt = item.original_name;
+    download.href = item.url;
+    download.setAttribute("download", item.original_name);
+    downloadText.textContent = isVideo(item) ? `下載原檔（${fileSizeText(item.size_bytes)}）` : "下載原圖";
+    title.textContent = options.title?.(item) || "";
     counter.textContent = `${current + 1} / ${media.length}`;
     thumbs.forEach((thumb, i) => { thumb.classList.toggle("active", i === current); if (i === current) thumb.setAttribute("aria-current", "true"); else thumb.removeAttribute("aria-current"); });
     thumbs[current].scrollIntoView?.({ block: "nearest", inline: "center" });
@@ -1319,13 +1386,23 @@ function openImageViewer(media, index, options = {}) {
   const close = el("button", { className: "viewer-close", type: "button", "aria-label": "關閉", text: "‹" });
   close.addEventListener("click", () => dialog.close());
   const top = el("header", { className: "viewer-top" }, [close, el("div", { className: "viewer-title" }, [title, counter]), el("span", { className: "viewer-top-balance", "aria-hidden": "true" })]);
-  const stage = el("div", { className: "viewer-stage" }, [image, previous, next]);
+  const stage = el("div", { className: "viewer-stage" }, [image, video, notice, previous, next]);
   const actions = el("footer", { className: "viewer-actions" }, [download]);
   if (options.onDelete) {
     const remove = el("button", { className: "viewer-action", type: "button" }, [el("span", { className: "viewer-action-icon", "aria-hidden": "true", text: "🗑" }), el("span", { text: "刪除" })]);
     remove.addEventListener("click", async () => {
       remove.disabled = true;
-      try { if (await options.onDelete(media[current])) dialog.close(); } finally { remove.disabled = false; }
+      // 播放中的影片要先放掉，伺服器才刪得掉檔案。
+      const playing = video.hasAttribute("src");
+      stopVideo();
+      let removed = false;
+      try {
+        removed = await options.onDelete(media[current]);
+        if (removed) dialog.close();
+      } finally {
+        remove.disabled = false;
+        if (!removed && playing) show(current);
+      }
     });
     actions.append(remove);
   }
@@ -1333,13 +1410,17 @@ function openImageViewer(media, index, options = {}) {
   if (media.length > 1) dialog.append(strip); else { previous.hidden = true; next.hidden = true; }
   dialog.append(actions);
   dialog.addEventListener("keydown", (event) => {
-    if (media.length < 2) return;
+    // 焦點在播放器上時，左右鍵留給它快轉倒退。
+    if (media.length < 2 || event.target === video) return;
     if (event.key === "ArrowLeft") { event.preventDefault(); show(current - 1); }
     if (event.key === "ArrowRight") { event.preventDefault(); show(current + 1); }
   });
-  // 手機：在圖片上左右滑動切換。
+  // 手機：左右滑動切換。影片下方是控制列（拖進度），那一帶的滑動不算。
   let touchX = null;
-  stage.addEventListener("touchstart", (event) => { touchX = event.touches.length === 1 ? event.touches[0].clientX : null; }, { passive: true });
+  stage.addEventListener("touchstart", (event) => {
+    const onControls = event.target === video && event.touches[0].clientY > video.getBoundingClientRect().bottom - 80;
+    touchX = event.touches.length === 1 && !onControls ? event.touches[0].clientX : null;
+  }, { passive: true });
   stage.addEventListener("touchend", (event) => {
     if (touchX === null || media.length < 2) return;
     const dx = event.changedTouches[0].clientX - touchX;
@@ -1349,7 +1430,7 @@ function openImageViewer(media, index, options = {}) {
   document.body.append(dialog);
   show(index);
   dialog.showModal();
-  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  dialog.addEventListener("close", () => { stopVideo(); dialog.remove(); }, { once: true });
 }
 
 // 照片庫放在 gallery.js，共用的畫面工具與「未完成工作」計數由這裡交給它。
@@ -1371,7 +1452,7 @@ async function renderAnalytics(outlet) {
 }
 
 async function renderSettings(outlet) {
-    const frame = pageFrame("Settings", "設定與資料維護", "資料庫與媒體由本機服務管理；匯出與備份可供檢查、移轉與復原使用，不會直接覆蓋現有資料。"); const grid = el("div", { className: "settings-grid" }); const health = card("服務狀態", "檢查 API 健康狀態與版本；不顯示環境變數或 webhook 內容。"); const actions = card("資料匯出與備份", "匯出 JSON 用於人工檢查或資料移轉；完整備份會包含 SQLite、媒體檔案與 SHA-256 校驗資訊。"); const docs = card("Windows 與遠端連線", "服務啟動與遠端連線設定。");
+    const frame = pageFrame("Settings", "設定與資料維護", "資料庫與媒體由本機服務管理；匯出與備份可供檢查、移轉與復原使用，不會直接覆蓋現有資料。"); const grid = el("div", { className: "settings-grid" }); const health = card("服務狀態", "檢查 API 健康狀態與版本；不顯示環境變數或 webhook 內容。"); const actions = card("資料匯出與備份", "匯出 JSON 用於人工檢查或資料移轉；完整備份會包含 SQLite、媒體檔案與 SHA-256 校驗資訊；照片庫影片不在 ZIP 裡，需另用腳本複製。"); const docs = card("Windows 與遠端連線", "服務啟動與遠端連線設定。");
     const healthText = el("div", { className: "health-panel", text: "檢查中…" }); health.append(healthText); actions.append(el("div", { className: "button-stack" }, [el("a", { className: "c-button primary", href: "/api/v1/maintenance/export", text: "匯出 JSON" }), button("建立完整備份", "secondary", async (event) => { const trigger = event.currentTarget; trigger.textContent = "備份中…"; toast("正在建立備份，照片多時需要幾秒"); try { const result = await api("/api/v1/maintenance/backup", { method: "POST" }); const problems = [result.missing_count && `有 ${result.missing_count} 張照片的原檔不見了，備份裡沒有`, result.copy_failed && "沒有成功另存到第二個位置"].filter(Boolean); toast(`備份完成：${result.archive_name}${problems.map((text) => `，但${text}`).join("")}`, problems.length ? "error" : undefined); } catch (error) { toast(formatError(error), "error"); } finally { trigger.textContent = "建立完整備份"; } })])); docs.append(el("p", { className: "muted", text: "啟動腳本會讀取 .env 的服務、資料與 Tailscale 設定。" }), el("p", { className: "muted", text: "本機服務的 host、port 與資料目錄依 .env 設定；預設為 127.0.0.1:8000。Funnel 公開 port 預設為 10000；若已設定 FLOWFOLIO_WEBHOOK_URL，公開 Funnel 成功啟動會推送網址。" }), el("p", { className: "muted", text: "Tailscale Serve、Funnel 與工作排程器請依部署文件確認後操作。" })); grid.append(health, actions, docs); frame.append(grid); outlet.replaceChildren(frame);
   const showHealth = (result) => healthText.replaceChildren(el("span", { className: "health-ok", text: "● " }), el("strong", { text: "服務正常" }), el("p", { text: `${result.service} · 版本 ${result.version}` }));
   const showDown = (error) => { healthText.textContent = formatError(error); healthText.classList.add("error-text"); };

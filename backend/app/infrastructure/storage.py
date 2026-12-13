@@ -18,6 +18,8 @@ from ..core.errors import DomainError
 MIN_FREE_BYTES = 2 * 1024**3
 # 表單以外的請求（JSON）都很小；超過這個大小不可能是正常操作。
 MAX_JSON_BYTES = 2 * 1024**2
+# 影片分段上傳的本文是原始位元組，邊收邊寫入；每段大小由 video_uploads 檢查。
+VIDEO_CHUNKS = "/api/v1/gallery/video-uploads/"
 CHECK_EVERY_BYTES = 16 * 1024**2
 
 
@@ -73,7 +75,8 @@ class RequestGuard:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
+        is_chunk = scope.get("method") == "PUT" and scope["path"].startswith(VIDEO_CHUNKS)
+        if scope["type"] != "http" or is_chunk:
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
