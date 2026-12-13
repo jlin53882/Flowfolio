@@ -16,7 +16,12 @@ $env:Path = @($env:Path, [Environment]::GetEnvironmentVariable("Path", "Machine"
 uv run alembic upgrade head
 Write-Host "Flowfolio $($FlowfolioSettings.Environment) 正式服務將啟動於 http://$($FlowfolioSettings.LocalHost):$($FlowfolioSettings.Port)" -ForegroundColor Green
 "===== Flowfolio 正式服務啟動 $(Get-Date -Format o) =====" | Tee-Object -FilePath $ServerLog -Append
+# uvicorn 的一般訊息走 stderr；Stop 會把第一行當成錯誤，中斷記錄並結束 uv。
+$ErrorActionPreference = "Continue"
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$env:PYTHONUTF8 = "1"
 & uv run uvicorn app.main:app --app-dir backend --host $FlowfolioSettings.Host --port $FlowfolioSettings.Port --workers 1 --log-level info --access-log 2>&1 |
+    ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { $_ } } |
     Tee-Object -FilePath $ServerLog -Append
 $ServerExitCode = $LASTEXITCODE
 if ($ServerExitCode -ne 0) {
