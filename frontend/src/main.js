@@ -1285,7 +1285,7 @@ const fileSizeText = (bytes) => {
 };
 
 // 全螢幕檢視器（作品集與照片庫共用）：黑底、上方返回鈕與標題、下方操作列，
-// 可左右方向鍵、滑動或縮圖列切換。options.title(item) 決定標題；options.onDelete(item) 有給才顯示「刪除」。
+// 可左右方向鍵、滑動或縮圖列切換。options.title(item) 決定標題；options.onDelete(item, release) 有給才顯示「刪除」，確認要刪之後呼叫 release() 放掉播放中的影片。
 // item.kind 是 "video" 時改用播放器（只有照片庫有影片）。
 function openImageViewer(media, index, options = {}) {
   let current = index;
@@ -1392,17 +1392,24 @@ function openImageViewer(media, index, options = {}) {
     const remove = el("button", { className: "viewer-action", type: "button" }, [el("span", { className: "viewer-action-icon", "aria-hidden": "true", text: "🗑" }), el("span", { text: "刪除" })]);
     remove.addEventListener("click", async () => {
       remove.disabled = true;
-      // 播放中的影片要先放掉，伺服器才刪得掉檔案。
-      const playing = video.hasAttribute("src");
-      const playedTo = video.currentTime;
-      stopVideo();
+      const item = media[current];
+      let released = null;
+      const release = () => {
+        if (!video.hasAttribute("src")) return;
+        released = { time: video.currentTime, playing: !video.paused };
+        stopVideo();
+      };
       let removed = false;
       try {
-        removed = await options.onDelete(media[current]);
+        removed = await options.onDelete(item, release);
         if (removed) dialog.close();
       } finally {
         remove.disabled = false;
-        if (!removed && playing) show(current, playedTo);
+        // 沒刪成就從原來的位置接著播；期間切到別張就不動它。
+        if (!removed && released && dialog.open && media[current] === item) {
+          show(current, released.time);
+          if (released.playing) video.play().catch(() => { /* 瀏覽器不允許自動播放時由使用者按 */ });
+        }
       }
     });
     actions.append(remove);

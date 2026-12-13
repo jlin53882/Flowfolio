@@ -6,9 +6,11 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -305,16 +307,31 @@ def test_native_stderr_does_not_stop_scripts_but_exit_code_does(project):
     assert failed.returncode == 1
 
 
-def test_video_backup_fails_when_the_data_folder_is_wrong(project):
-    # 資料目錄設錯時找不到影片，不能回報備份成功。
+def test_video_backup_is_checked_against_the_database(project):
+    # 資料目錄設錯或影片沒跟著搬過來時，不能回報備份成功。
     target = project.root / "copy"
-    missing = project.run("backup-videos.ps1", "-Destination", str(target))
-    assert missing.returncode != 0 and not target.exists()
 
-    album = project.root / "data" / "media" / "gallery" / "a1"
+    def backup() -> int:
+        return project.run("backup-videos.ps1", "-Destination", str(target)).returncode
+
+    assert backup() != 0 and not target.exists()
+
+    data = project.root / "data"
+    data.mkdir()
+    with closing(sqlite3.connect(data / "flowfolio.db")) as db:
+        db.execute("CREATE TABLE photos (id TEXT, storage_key TEXT, size_bytes INT, kind TEXT)")
+        db.commit()
+        assert backup() == 0  # 真的沒有影片
+        db.execute("INSERT INTO photos VALUES ('v', 'gallery/a1/v.mp4', 5, 'video')")
+        db.commit()
+    assert backup() != 0  # 有紀錄，原檔不見了
+
+    album = data / "media" / "gallery" / "a1"
     album.mkdir(parents=True)
-    (project.root / "data" / "flowfolio.db").write_bytes(b"")
     (album / "v.mp4").write_bytes(b"video")
     (album / "p.jpg").write_bytes(b"photo")
-    assert project.run("backup-videos.ps1", "-Destination", str(target)).returncode == 0
+    assert backup() == 0
     assert [path.name for path in target.rglob("*.*")] == ["v.mp4"]
+
+    (data / "flowfolio.db").write_bytes(b"not a database" * 100)
+    assert backup() != 0

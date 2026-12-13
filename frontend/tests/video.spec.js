@@ -210,7 +210,8 @@ test("完成途中斷線時取消：無法確認就說明，不假裝已取消",
   await choose(page, [mp4("b.mp4")]);
   await expect.poll(() => state.completes).toBe(1);
   await page.getByRole("button", { name: "取消影片" }).click();
-  await expect(toastWith(page, "不確定有沒有存入，請重新整理相簿查看")).toBeVisible();
+  await expect(toastWith(page, "「b.mp4」不確定有沒有存入，請重新整理相簿查看")).toBeVisible();
+  await expect(toastWith(page, "已取消")).toHaveCount(0);
 });
 
 test("刪除選取時分開列出照片和影片數量", async ({ page }) => {
@@ -221,6 +222,19 @@ test("刪除選取時分開列出照片和影片數量", async ({ page }) => {
   await page.getByRole("button", { name: /的全部項目$/ }).click();
   await page.getByRole("button", { name: "刪除選取" }).click();
   await expect.poll(() => asked).toContain("確定刪除 2 張照片、1 支影片？");
+});
+
+test("檢視器按刪除又取消：影片不中斷", async ({ page }) => {
+  await mockServer(page, { items: [video("v1")] });
+  await openAlbum(page);
+  await page.locator(".gallery-photo").first().click();
+  const player = page.locator(".viewer-stage video");
+  await expect(player).toBeVisible();
+  await player.evaluate((node) => { node.reloaded = 0; node.addEventListener("emptied", () => { node.reloaded += 1; }); });
+  page.on("dialog", (dialog) => dialog.dismiss());
+  await page.locator(".viewer-actions").getByRole("button", { name: "刪除" }).click();
+  await page.waitForTimeout(100);
+  expect(await player.evaluate((node) => node.reloaded)).toBe(0);
 });
 
 test("開了 Tailscale 之後不用重新進相簿就能傳影片", async ({ page }) => {

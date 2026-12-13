@@ -19,6 +19,7 @@ let albumWritten = 0;
 let onUploadChange = () => {};
 // 伺服器能不能收影片、目前連線能不能傳（換網路會變，所以每次進相簿都重讀）。
 let videoInfo = null;
+let videoInfoRequests = 0;
 
 const isVideo = (photo) => photo.kind === "video";
 const uploadLabel = () => (videoInfo?.available ? "⬆ 上傳照片／影片" : "⬆ 上傳照片");
@@ -357,7 +358,10 @@ export async function renderGallery(outlet, h) {
     }
 
     async function readVideoInfo() {
-      videoInfo = await api(`${API}/video-upload`);
+      const order = (videoInfoRequests += 1);
+      const info = await api(`${API}/video-upload`);
+      if (order !== videoInfoRequests) return; // 換過網路：只採用最後一次問到的
+      videoInfo = info;
       if (isLive(id)) frame.querySelectorAll("[data-upload]").forEach((node) => { node.textContent = uploadLabel(); });
     }
 
@@ -410,8 +414,10 @@ export async function renderGallery(outlet, h) {
     }
 
     // 檢視器裡的「刪除」：只刪目前這一張；回傳 true 代表已刪除，檢視器隨之關閉。
-    async function removeOne(photo) {
+    // release 在確認之後才呼叫：播放中的影片要先放掉，伺服器才刪得掉檔案。
+    async function removeOne(photo, release) {
       if (!confirm(`確定刪除這${isVideo(photo) ? "支影片" : "張照片"}？此動作無法復原。`)) return false;
+      release();
       try {
         await h.track(() => api(`${API}/photos/delete`, { method: "POST", body: { ids: [photo.id] } }));
       } catch (error) { toast(formatError(error), "error"); return false; }

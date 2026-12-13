@@ -15,10 +15,6 @@ if (-not (Test-Path -LiteralPath (Join-Path $FlowfolioSettings.DataDir "flowfoli
     throw "找不到資料庫，影片沒有備份。請確認 .env 的 FLOWFOLIO_DATA_DIR：$($FlowfolioSettings.DataDir)"
 }
 $Source = Join-Path $FlowfolioSettings.DataDir "media\gallery"
-if (-not (Test-Path -LiteralPath $Source -PathType Container)) {
-    Write-Host "照片庫還沒有任何檔案，不需要複製。"
-    exit 0
-}
 
 $Target = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination))
 $DataDir = $FlowfolioSettings.DataDir.TrimEnd("\") + "\"
@@ -29,10 +25,19 @@ if ([IO.Path]::GetPathRoot($Target) -eq [IO.Path]::GetPathRoot($Source)) {
     Write-Warning "目的地和原檔在同一顆硬碟，硬碟壞掉時兩份會一起遺失。"
 }
 
-robocopy $Source $Target *.mp4 *.mov /S /XO /R:2 /W:5 /NP /NDL /NJH
-# robocopy 的結束碼 8 以上才是失敗。
-if ($LASTEXITCODE -ge 8) {
-    throw "影片複製失敗（robocopy 結束碼 $LASTEXITCODE）"
+if (Test-Path -LiteralPath $Source -PathType Container) {
+    robocopy $Source $Target *.mp4 *.mov /S /XO /R:2 /W:5 /NP /NDL /NJH
+    # robocopy 的結束碼 8 以上才是失敗。
+    if ($LASTEXITCODE -ge 8) {
+        throw "影片複製失敗（robocopy 結束碼 $LASTEXITCODE）"
+    }
 }
-Write-Host "影片已複製到 $Target"
+
+# 依資料庫核對：原檔遺失、資料庫讀不了都不能當成備份成功。
+$Missing = @(Invoke-FlowfolioNative -FilePath "uv" -Arguments @("run", "--no-project", "python", (Join-Path $PSScriptRoot "check-videos.py"), $FlowfolioSettings.DataDir, $Target))
+if ($LASTEXITCODE -ne 0) {
+    $Missing | ForEach-Object { Write-Host "  $_" }
+    throw "影片備份不完整，上面是找不到或大小不符的檔案（或讀取資料庫的錯誤）。"
+}
+Write-Host "影片備份已核對完成：$Target"
 exit 0

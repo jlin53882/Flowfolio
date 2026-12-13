@@ -129,8 +129,10 @@ def _sessions(settings: Settings) -> list[tuple[str, int, int, float]]:
             meta = json.loads(path.read_text(encoding="utf-8"))
             if "result" in meta:
                 continue
-            part = path.with_suffix(".part")
-            stat = part.stat()
+            file = path.with_suffix(".part")
+            if "moving" in meta and not file.is_file():  # 已搬走、還沒寫進資料庫，也要算進總量
+                file = settings.media_dir / meta["moving"]["storage_key"]
+            stat = file.stat()
             rows.append((path.stem, int(meta["size"]), stat.st_size, stat.st_mtime))
         except (OSError, ValueError, KeyError):
             continue
@@ -240,6 +242,9 @@ def _begin_chunk(settings: Settings, upload_id: str, offset: int, token: object)
             with Session(get_engine()) as db:
                 _check_space(db, settings, meta["size"], resuming=upload_id)
             part.touch()
+        # 傳送期間備份等工作也會用到硬碟，每一段都重新看實際剩下多少。
+        if shutil.disk_usage(settings.upload_dir).free < settings.video_min_free_bytes:
+            raise DomainError("硬碟空間不足，上傳停止", 507, "video_space")
         _writers[upload_id] = token
         return meta
 

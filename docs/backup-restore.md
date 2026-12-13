@@ -38,7 +38,7 @@ flowchart LR
 .\scripts\windows\backup-videos.ps1 -Destination "D:\Flowfolio-videos"
 ```
 
-沒有執行過這一步，影片就沒有備份；每日自動備份也不包含影片。
+複製後會依資料庫逐支核對，缺檔或大小不符時列出來並以非 0 結束。沒有執行過這一步，影片就沒有備份；每日自動備份也不包含影片。
 
 ## 保留與另存
 

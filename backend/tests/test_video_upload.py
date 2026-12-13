@@ -333,8 +333,10 @@ def test_interrupted_while_checking_leaves_nothing(video_client, clips, monkeypa
 def test_cancel_is_refused_once_the_video_is_being_stored(video_client, clips, monkeypatch):
     # 已經開始存入才取消：不能回報取消成功，影片卻還是出現在相簿。
     client = video_client
-    album = make_album(client)
     data = clips["mp4"]
+    monkeypatch.setenv("FLOWFOLIO_VIDEO_QUOTA_BYTES", str(len(data) * 3 // 2))
+    get_settings.cache_clear()
+    album = make_album(client)
     upload_id = start(client, album, "a.mp4", len(data)).json()["upload_id"]
     put(client, upload_id, 0, data)
     url = f"{API}/video-uploads/{upload_id}"
@@ -344,11 +346,13 @@ def test_cancel_is_refused_once_the_video_is_being_stored(video_client, clips, m
     def commit(*args):
         seen.append(client.delete(url).json()["error"]["code"])
         seen.append(client.get(url).json()["received"])
+        # 還沒寫進資料庫的這一支也要算進總量。
+        seen.append(start(client, album, "b.mp4", len(data)).status_code)
         return real(*args)
 
     monkeypatch.setattr(video_uploads, "commit_new_photos", commit)
     assert client.post(f"{url}/complete").status_code == 201
-    assert seen == ["upload_finishing", len(data)]
+    assert seen == ["upload_finishing", len(data), 507]
     assert client.delete(url).status_code == 409
     assert client.get(f"{API}/albums/{album}/photos").json()["total"] == 1
 
@@ -382,6 +386,16 @@ def test_restart_while_storing_is_recovered(video_client, clips, monkeypatch, co
     assert client.post(f"{url}/complete").status_code == 201
     assert client.get(f"{API}/albums/{album}/photos").json()["total"] == 1
     assert len(stored_files(album)) == 2
+
+
+def test_upload_stops_when_the_disk_fills_up_meanwhile(video_client, monkeypatch):
+    client = video_client
+    upload_id = start(client, make_album(client), "a.mp4", 1000).json()["upload_id"]
+    assert put(client, upload_id, 0, bytes(100)).status_code == 200
+    monkeypatch.setenv("FLOWFOLIO_VIDEO_MIN_FREE_BYTES", str(10**18))
+    get_settings.cache_clear()
+    full = put(client, upload_id, 100, bytes(100))
+    assert full.status_code == 507 and full.json()["error"]["code"] == "video_space"
 
 
 def test_resuming_after_a_long_pause_checks_the_quota_again(video_client, monkeypatch):

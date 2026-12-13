@@ -51,7 +51,7 @@
 | GET | `/api/v1/gallery/video-upload` | 回傳 `{available, allowed, max_bytes}`：伺服器有沒有 ffmpeg、這個連線能不能傳影片、單支上限 |
 | POST | `/api/v1/gallery/albums/{id}/video-uploads` | `{filename, size}` 建立影片上傳（MP4、MOV），回傳 `{upload_id, chunk_size, received}`。413 超過上限、429 同時太多、507 空間不足、503 沒有 ffmpeg |
 | PUT | `/api/v1/gallery/video-uploads/{uid}?offset=N` | 本文是原始位元組，從 `offset` 接上，回傳 `{received}`；一段最多 16 MB。位置不符回 409 `upload_offset` |
-| GET / DELETE | `/api/v1/gallery/video-uploads/{uid}` | 查詢已收到的位元組數／取消並刪除暫存。已傳完、正在存入或已存入時不能取消，回 409 `upload_finishing` |
+| GET / DELETE | `/api/v1/gallery/video-uploads/{uid}` | 查詢已收到的位元組數／取消並刪除暫存。檢查影片期間仍可取消；開始存入相簿後或已存入時不能取消，回 409 `upload_finishing` |
 | POST | `/api/v1/gallery/video-uploads/{uid}/complete` | 驗證、取封面、查重並收錄，回傳 `{added, skipped, album}`；重複呼叫回傳同樣結果 |
 
 影片的照片物件多 `kind: "video"`、`duration_ms`、`width`、`height`、`video_codec`、`play_url`（照片的 `kind` 是 `"photo"`）。影片上傳相關端點只接受 Tailscale Serve 請求（帶 `Tailscale-User-Login`）與本機直接連線，其他回 403 `video_network`；`FLOWFOLIO_VIDEO_UPLOAD_NETWORK=any` 可解除。

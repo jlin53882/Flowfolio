@@ -58,7 +58,7 @@ function amount(photos, videos) {
   return photos ? `${photos} 張照片、${videos} 支影片` : `${videos} 支影片`;
 }
 
-function summarize({ done, skipped, confirmed, videos, rejected, failure, cancelled }, noun, formatError) {
+function summarize({ done, skipped, confirmed, videos, rejected, failure, cancelled, unsure }, noun, formatError) {
   const doneAll = done + videos.done;
   const skippedAll = skipped + videos.skipped;
   const uploaded = amount(done, videos.done);
@@ -69,6 +69,7 @@ function summarize({ done, skipped, confirmed, videos, rejected, failure, cancel
   const details = `${already}${retried}${refused}`;
   const stopped = failure ? `，其餘沒有成功：${formatError(failure)}` : "";
   const kind = failure || refused ? "error" : undefined;
+  if (unsure) return { kind: "error", message: `「${unsure}」不確定有沒有存入，請重新整理${noun}查看${doneAll ? `；已上傳 ${uploaded}` : ""}${details}${stopped}` };
   if (cancelled) return { kind, message: `已取消影片上傳${doneAll ? `；已上傳 ${uploaded}` : ""}${details}${stopped}` };
   if (failure && !doneAll && !details) return { kind, message: `照片沒有上傳成功：${formatError(failure)}` };
   if (kind) return { kind, message: `已上傳 ${uploaded}${details}${stopped}` };
@@ -106,6 +107,7 @@ export async function uploadBatch({ key, url, picked, parallel, title, noun, hel
   let finished = 0;
   let waiting = false;
   let cancelled = false;
+  let unsure = ""; // 取消時影片可能已經存入、又問不到伺服器
   let failure = null;
 
   const status = videoCount ? "上傳中…" : UPLOADING_TEXT;
@@ -162,7 +164,7 @@ export async function uploadBatch({ key, url, picked, parallel, title, noun, hel
         onResult?.(result);
       } catch (error) {
         waiting = false;
-        if (error?.cause === "unconfirmed") rejected.push({ name: file.name, reason: "不確定有沒有存入，請重新整理相簿查看", video: true });
+        if (error?.cause === "unconfirmed") unsure = file.name;
         if (controller.signal.aborted) { cancelled = true; files.forEach((item, at) => { if (isVideoFile(item)) sentBytes[at] = item.size; }); refresh(); break; }
         rejected.push({ name: file.name, reason: error?.status ? formatError(error) : "連線中斷太久", video: true });
       }
@@ -184,7 +186,7 @@ export async function uploadBatch({ key, url, picked, parallel, title, noun, hel
     others.splice(others.indexOf(status), 1);
     if (!others.length) active.delete(key);
   }
-  const outcome = { done, skipped, confirmed, videos, rejected, failure, cancelled, blocked: false };
+  const outcome = { done, skipped, confirmed, videos, rejected, failure, cancelled, unsure, blocked: false };
   const { message, kind } = summarize(outcome, noun, formatError);
   toast(message, kind);
   onChange?.(true);
