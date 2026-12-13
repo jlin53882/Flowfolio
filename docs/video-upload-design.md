@@ -213,4 +213,6 @@ Tailscale Serve 對 tailnet 來的請求會加 `Tailscale-User-Login` 標頭，F
 - 手機上的身分標頭（從本機經 Tailscale 網址與公開 Funnel 實測：前者可上傳、後者不可）。
 - 這台電腦目前只有一顆硬碟，影片沒有第二份。
 
+2026-12-13 合併全專案審查修復時的改動（以程式和 api-contract.md 為準）：開始存入相簿後不能取消；存入途中當機會在下次啟動時復原；閒置後接著傳與每一段都重新檢查空間；刪不掉的檔案改記在資料庫，舊的 `pending-delete/` 啟動時接手；`backup-videos.ps1` 複製後依資料庫逐支核對。
+
 部署時：ffmpeg 由 8.1 升到 9.1；升級後資料夾改名，`start-prod.ps1` 啟動時會重讀系統 PATH。資料庫升到 0006，升版前後筆數一致。
