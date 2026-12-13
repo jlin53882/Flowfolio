@@ -259,3 +259,20 @@ test("新增作品的表單預覽可以取消勾選", async ({ page }) => {
   await expect(toastWith(page, "已上傳 2 張照片")).toBeVisible();
   expect(state.requests).toEqual(["批次1.png", "批次3.png"]);
 });
+
+test("只重傳其中一張時，其他沒成功的仍留在清單上", async ({ page }) => {
+  const state = await mockServer(page, TARGETS[1]);
+  state.fail["批次1.png"] = 500;
+  await openAndUpload(page, TARGETS[1], names(3).map(png));
+  const rows = page.locator(".failure-report li");
+  await expect(rows).toHaveCount(3);
+  delete state.fail["批次1.png"];
+  await page.goto("/#/portfolio");
+  await page.getByRole("button", { name: "取消編輯" }).click();
+  await page.getByRole("button", { name: TARGETS[1].open }).click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "⬆ 上傳照片" }).first().click();
+  await (await chooser).setFiles([png("批次1.png")]);
+  await page.getByRole("button", { name: "上傳 1 張", exact: true }).click();
+  await expect(rows).toHaveText([/批次2\.png/, /批次3\.png/]);
+});

@@ -34,6 +34,7 @@
 | GET | `/api/v1/quotes/{id}/export.pdf`、`.csv` | 後端最新資料下載 |
 | GET/POST | `/api/v1/portfolio` | 作品列表與新增 |
 | PATCH/DELETE | `/api/v1/portfolio/{id}` | 作品資訊更新與含媒體刪除 |
+| GET | `/api/v1/portfolio/{id}` | 單件作品內容（含全部圖片）；前端上傳完一批後讀一次 |
 | POST | `/api/v1/portfolio/{id}/media` | JPG、PNG、WebP 多檔上傳（不限邊長）；任一張不合格整批還原，圖片依送達順序接在後面。同一件作品裡內容完全相同的圖片只存一份。回傳 `{added, skipped}`：這次新增的圖片與略過張數 |
 | GET | `/api/v1/media/{id}` | 以 media ID 讀取圖片；`?variant=thumb`、`card`、`view` 回傳 WebP 縮圖，省略時回傳原圖 |
 | GET/POST | `/api/v1/gallery/albums` | 照片庫相簿列表（含 `photo_count` 與最新最多 6 張 `covers`）與新增；名稱不可重複（409 `album_exists`） |

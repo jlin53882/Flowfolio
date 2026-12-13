@@ -11,6 +11,8 @@ function thumbnails(root) {
     image.removeAttribute("src");
   };
   const observer = new IntersectionObserver((entries) => entries.forEach(({ target, isIntersecting }) => {
+    // 已經收掉之後才到的通知不處理。
+    if (!files.has(target)) return;
     if (!isIntersecting) { release(target); return; }
     const image = target.querySelector("img");
     if (!image.src) image.src = URL.createObjectURL(files.get(target));
@@ -96,24 +98,27 @@ export function confirmFiles(h, options) {
   });
 }
 
-// 每個相簿／作品只留最新一份失敗清單。
+// 每個相簿／作品一份失敗清單：只重傳其中幾張時，其餘沒解決的仍留在清單上。
 const reports = new Map();
 
-/** 上傳後列出每一張沒成功的照片；按「關閉」才消失。 */
-export function showFailures({ el, button }, { key, title, failed }) {
-  reports.get(key)?.();
-  if (!failed.length) return;
+/** 上傳後列出每一張沒成功的照片；按「關閉」才消失。succeeded 是這次傳成功的檔案。 */
+export function showFailures({ el, button }, { key, title, failed, succeeded = [] }) {
+  const resolved = new Set([...succeeded, ...failed.map((item) => item.file)].map((file) => fileKey(file.name, file.size)));
+  const previous = reports.get(key);
+  const items = [...(previous?.items || []).filter(({ file }) => !resolved.has(fileKey(file.name, file.size))), ...failed];
+  previous?.close();
+  if (!items.length) return;
   const area = document.querySelector("#upload-area") || document.body.appendChild(el("div", { id: "upload-area" }));
   const list = el("ul", { className: "failure-list" });
   const thumbs = thumbnails(list);
   const panel = el("section", { className: "failure-report", "aria-label": `${title} 沒有上傳成功的照片` });
   const close = () => { thumbs.destroy(); panel.remove(); reports.delete(key); };
-  panel.append(el("div", { className: "failure-title" }, [el("strong", { text: `${title}：${failed.length} 張沒有上傳成功` }), button("關閉", "button secondary small", close)]), list);
-  failed.forEach(({ name, reason, file }) => {
+  panel.append(el("div", { className: "failure-title" }, [el("strong", { text: `${title}：${items.length} 張沒有上傳成功` }), button("關閉", "button secondary small", close)]), list);
+  items.forEach(({ name, reason, file }) => {
     const thumb = el("span", { className: "failure-thumb" }, [el("img", { alt: "", decoding: "async" }), el("span", { className: "picker-badge bad", "aria-hidden": "true", text: "!" })]);
     list.append(el("li", {}, [thumb, el("span", { className: "failure-text" }, [el("strong", { text: name }), el("small", { text: reason })])]));
     thumbs.watch(thumb, file);
   });
   area.append(panel);
-  reports.set(key, close);
+  reports.set(key, { close, items });
 }

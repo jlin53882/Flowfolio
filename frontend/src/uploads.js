@@ -12,6 +12,8 @@ const FILE_REJECTED = [413, 422];
 const active = new Set();
 export const isUploading = (key) => active.has(key);
 
+const queues = new Map();
+
 // 上次沒傳成功的檔案（依相簿／作品），重新選圖時在預覽上標出來。
 export const fileKey = (name, size) => `${name}/${size}`;
 const lastFailed = new Map();
@@ -58,7 +60,16 @@ function summarize({ done, skipped, rejected, failure }, noun, formatError) {
  * onResult 收到每一張成功的回應；onChange(finished) 在開始和結束時各呼叫一次，用來重畫畫面。
  * helpers 由 main.js 提供：uploadProgress、toast、formatError、track、showFailures。
  */
-export async function uploadBatch({ key, url, picked, parallel, title, noun, helpers, onResult, onChange }) {
+export function uploadBatch(options) {
+  // 同一個相簿／作品一次只跑一批：後來的排在後面，順序和「上傳中」狀態才不會亂。
+  const previous = queues.get(options.key);
+  const current = previous ? previous.then(() => runBatch(options)) : runBatch(options);
+  const settled = current.catch(() => {}).then(() => { if (queues.get(options.key) === settled) queues.delete(options.key); });
+  queues.set(options.key, settled);
+  return current;
+}
+
+async function runBatch({ key, url, picked, parallel, title, noun, helpers, onResult, onChange }) {
   const { uploadProgress, toast, formatError, track } = helpers;
   const { files, invalid } = splitFiles(picked);
   // 沒成功的每一張（不合格、伺服器拒絕、整批中斷、還沒送出）都要能在清單上看到。
@@ -66,8 +77,9 @@ export async function uploadBatch({ key, url, picked, parallel, title, noun, hel
     const known = lastFailed.get(key) || new Set();
     succeeded.forEach((file) => known.delete(fileKey(file.name, file.size)));
     failed.forEach(({ file }) => known.add(fileKey(file.name, file.size)));
-    lastFailed.set(key, known);
-    helpers.showFailures({ key, title, failed });
+    if (known.size) lastFailed.set(key, known);
+    else lastFailed.delete(key);
+    helpers.showFailures({ key, title, failed, succeeded });
   };
   if (!files.length) {
     if (invalid.length) { toast(invalidMessage(invalid[0]), "error"); report(invalid, []); }

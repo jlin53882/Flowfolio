@@ -439,3 +439,28 @@ def test_images_wider_than_8000px_are_accepted_but_bombs_are_not(client, monkeyp
     ):
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "media_dimensions"
+
+
+def test_thumbnail_decoding_is_limited_to_two_at_a_time(client, monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from time import sleep
+
+    from app.infrastructure import images
+
+    running, peak = [], []
+    real_open = Image.open
+
+    def slow_open(source, *args, **kwargs):
+        running.append(source)
+        peak.append(len(running))
+        sleep(0.05)
+        running.pop()
+        return real_open(source, *args, **kwargs)
+
+    source = tmp_path / "a.png"
+    source.write_bytes(_png("a"))
+    monkeypatch.setattr(images.Image, "open", slow_open)
+    with ThreadPoolExecutor(6) as pool:
+        names = [f"limit-{n}" for n in range(6)]
+        assert all(pool.map(lambda n: images.ensure_variants(get_settings(), n, source), names))
+    assert max(peak) <= images.DECODE_LIMIT

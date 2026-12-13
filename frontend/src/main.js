@@ -78,6 +78,8 @@ function button(label, className = "secondary", onClick, type = "button") {
 
 // 目前頁面的清單重畫函式；{ local: true } 只用手上資料，否則再向伺服器確認。
 let reloadPage = () => {};
+// 整頁重畫前收掉目前頁面佔用的資源（例如選圖預覽的 object URL）。
+let disposePage = () => {};
 // 尚未完成的寫入與上傳，離開網頁前要提醒。
 let unsaved = 0;
 // 送出失敗的表單內容，讓使用者不必重打。
@@ -310,6 +312,8 @@ function closeDrawer(shell, toggle) {
 }
 
 function renderShell() {
+  disposePage();
+  disposePage = () => {};
   const active = navItems.some(([key]) => key === state.route) ? state.route : "dashboard";
   if (active !== state.route) history.replaceState(null, "", "#/dashboard");
   state.route = active;
@@ -977,6 +981,7 @@ async function renderPortfolio(outlet) {
   let openId = null;
   // 表單裡的選圖預覽；重畫表單時收掉舊的。
   let picker = null;
+  disposePage = () => picker?.destroy();
   function mountForm() {
     picker?.destroy();
     picker = null;
@@ -1036,7 +1041,7 @@ async function renderPortfolio(outlet) {
   async function savePortfolio(editing, body, files) {
     const change = editing ? updateItem("portfolio", editing.id, body) : addItem("portfolio", pendingItem({ ...body, media: [] }));
     const request = () => api(editing ? `/api/v1/portfolio/${editing.id}` : "/api/v1/portfolio", { method: editing ? "PATCH" : "POST", body });
-    const saved = await commit(change, request, files.length ? "作品已儲存，圖片在背景上傳" : "作品已儲存");
+    const saved = await commit(change, request, splitFiles(files).files.length ? "作品已儲存，圖片在背景上傳" : "作品已儲存");
     if (!saved) { restoreDraft("portfolio", { body, files, editing }, "portfolio-form", () => { state.portfolioEditing = editing; state.portfolioFormOpen = true; mountForm(); }); return; }
     if (files.length) uploadPhotos(saved.result, files);
     const form = document.querySelector("#portfolio-form");
@@ -1160,7 +1165,8 @@ async function uploadPhotos(work, picked) {
   if (outcome.blocked) return;
   // 上傳回應只帶新增的那張，整批傳完再讀一次完整的作品。
   const updated = outcome.done ? await api(`/api/v1/portfolio/${work.id}`).catch(() => null) : null;
-  if (updated) await mutate(updateItem("portfolio", work.id, updated), async () => updated, () => {});
+  // 只併入圖片：讀取期間使用者可能改過名稱或內容，不能用這份舊的蓋回去。
+  if (updated) await mutate(updateItem("portfolio", work.id, { media: updated.media }), async () => ({ media: updated.media }), () => {});
   reloadPage();
   if (outcome.done || outcome.skipped) return;
   // 作品本身已建立／更新，只有圖片一張都沒成功：切到編輯模式，重試只會補圖，不會再多建一件作品。

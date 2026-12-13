@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 VARIANT_SIZES = {"view": 1600, "card": 800, "thumb": 160}
 
 _locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
+# 邊長不限之後，一張大圖解碼可能要上 GB 記憶體：同時最多解兩張。
+DECODE_LIMIT = 2
+_decoding = threading.BoundedSemaphore(DECODE_LIMIT)
 
 
 def verify_image(data: bytes) -> None:
@@ -50,7 +53,7 @@ def ensure_variants(settings: Settings, media_id: str, source: Path) -> bool:
             return True
         try:
             settings.thumbnail_dir.mkdir(parents=True, exist_ok=True)
-            with Image.open(source) as original:
+            with _decoding, Image.open(source) as original:
                 largest = max(VARIANT_SIZES.values())
                 # JPEG 可直接以較低解析度解碼，大幅縮短大圖的處理時間。
                 original.draft("RGB", (largest, largest))

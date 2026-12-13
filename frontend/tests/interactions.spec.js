@@ -48,6 +48,8 @@ async function mockApi(page, options = {}) {
     } else if (url.pathname.endsWith("/works")) {
       payload = options.works || [];
     }
+    const single = url.pathname.match(/\/portfolio\/([^/]+)$/)?.[1];
+    if (single) payload = (options.portfolio || []).find((item) => item.id === single) || {};
     if (url.searchParams.has("limit")) payload = paged(url, payload);
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
   });
@@ -137,7 +139,7 @@ test("作品相簿內頁可以返回、直接上傳照片與刪除作品", async
   const uploads = [];
   await page.route("**/api/v1/portfolio/multi/media", async (route) => {
     uploads.push(route.request().url());
-    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(multiPhotoWork) });
+    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ added: [], skipped: 1 }) });
   });
   await page.goto("/#/portfolio");
   await page.getByRole("button", { name: /開啟作品「活動攝影_桃園圖書總館」/ }).click();
@@ -166,7 +168,7 @@ test("沒有圖片的作品提示可編輯補圖，編輯時可追加圖片", as
   await page.route("**/api/v1/portfolio/empty**", async (route) => {
     const request = route.request();
     if (request.method() === "PATCH") await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(emptyWork) });
-    else if (request.method() === "POST") { uploads.push(request.url()); await route.fulfill({ status: 201, contentType: "application/json", body: "[]" }); }
+    else if (request.method() === "POST") { uploads.push(request.url()); await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ added: [], skipped: 1 }) }); }
     else await route.fallback();
   });
   await page.goto("/#/portfolio");
@@ -641,7 +643,7 @@ test("圖片在背景上傳，期間可切換頁面", async ({ page }) => {
   });
   await page.route("**/api/v1/portfolio/bg/media", async (route) => {
     await new Promise((resolve) => { release = resolve; });
-    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(created) });
+    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ added: [], skipped: 0 }) });
   });
   await page.goto("/#/portfolio");
   await page.getByRole("button", { name: "＋ 新增作品" }).click();
