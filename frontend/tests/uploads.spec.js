@@ -275,3 +275,60 @@ test("只重傳其中一張時，其他沒成功的仍留在清單上", async ({
   await page.getByRole("button", { name: "上傳 1 張", exact: true }).click();
   await expect(rows).toHaveText([/批次2\.png/, /批次3\.png/]);
 });
+
+test("儲存失敗填回草稿時，手動勾選的照片仍維持勾選", async ({ page }) => {
+  const state = await mockServer(page, TARGETS[1]);
+  state.stored.push({ id: "old", original_name: "批次1.png", size_bytes: png("批次1.png").buffer.length, url: "data:," });
+  await page.route("**/api/v1/portfolio/w1", async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { message: "存不進去" } }) });
+  });
+  await page.goto("/#/portfolio");
+  await page.getByRole("button", { name: TARGETS[1].open }).click();
+  await page.getByRole("button", { name: "編輯", exact: true }).click();
+  await page.locator('[name="project"]').fill("改名");
+  await page.locator('[name="files"]').setInputFiles([png("批次1.png")]);
+  const tile = page.locator(".picker-tile");
+  await expect(tile).toHaveAttribute("aria-pressed", "false");
+  await tile.click();
+  await page.getByRole("button", { name: "儲存作品資訊", exact: true }).click();
+  await expect(page.locator(".picker-tile")).toHaveAttribute("aria-pressed", "true");
+  expect(state.requests).toEqual([]);
+});
+
+test("前一批失敗時，排隊中的下一批照常上傳，不會中途切到編輯模式", async ({ page }) => {
+  const state = await mockServer(page, TARGETS[1]);
+  const patches = [];
+  await page.route("**/api/v1/portfolio/w1", async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    patches.push(route);
+  });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let calls = 0;
+  await page.route("**/api/v1/portfolio/w1/media", async (route) => {
+    calls += 1;
+    if (calls > 1) return route.fallback();
+    await held;
+    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { message: "伺服器故障" } }) });
+  });
+  await page.goto("/#/portfolio");
+  await page.getByRole("button", { name: TARGETS[1].open }).click();
+  // 第一次儲存還沒回應時又存一次，兩批圖片就會排在一起。
+  for (const [title, name] of [["改一", "甲.png"], ["改二", "乙.png"]]) {
+    await page.getByRole("button", { name: "編輯", exact: true }).click();
+    await page.locator('[name="project"]').fill(title);
+    await page.locator('[name="files"]').setInputFiles([png(name)]);
+    await page.getByRole("button", { name: "儲存作品資訊", exact: true }).click();
+  }
+  await expect.poll(() => patches.length).toBeGreaterThan(0);
+  const answer = (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: "w1", date: "2026-11-01", project: "改二", category: "測試", content: "", media: [] }) });
+  await answer(patches[0]);
+  await expect.poll(() => patches.length).toBe(2);
+  await answer(patches[1]);
+  await expect.poll(() => calls).toBe(1);
+  release();
+  await expect(toastWith(page, "已上傳 1 張照片")).toBeVisible();
+  await expect(page.getByRole("button", { name: "儲存作品資訊", exact: true })).toHaveCount(0);
+  expect(state.requests).toEqual(["乙.png"]);
+});

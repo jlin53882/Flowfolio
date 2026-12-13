@@ -12,8 +12,9 @@ const FILE_REJECTED = [413, 422];
 
 // 正在上傳的相簿／作品。放在模組層級，切換頁面再回來仍查得到。
 const active = new Map(); // key → 每個進行中批次的狀態文字
-export const uploadingText = (key) => active.get(key)?.at(-1);
-export const isUploading = (key) => active.has(key);
+const waitingBatches = new Map(); // key → 排隊中還沒結束的批次數
+export const uploadingText = (key) => active.get(key)?.at(-1) || (waitingBatches.has(key) ? UPLOADING_TEXT : undefined);
+export const isUploading = (key) => active.has(key) || waitingBatches.has(key);
 
 const queues = new Map();
 
@@ -97,7 +98,16 @@ export function uploadBatch(options) {
   // 要保留順序的上傳（作品集）同一件一次只跑一批；照片庫可同時多批，影片才不會擋住照片。
   if (options.parallel > 1) return runBatch(options);
   const previous = queues.get(options.key);
-  const current = previous ? previous.then(() => runBatch(options)) : runBatch(options);
+  let run;
+  if (previous) {
+    waitingBatches.set(options.key, (waitingBatches.get(options.key) || 0) + 1);
+    run = previous.then(() => runBatch(options)).finally(() => {
+      const left = waitingBatches.get(options.key) - 1;
+      if (left) waitingBatches.set(options.key, left);
+      else waitingBatches.delete(options.key);
+    });
+  }
+  const current = run || runBatch(options);
   const settled = current.catch(() => {}).then(() => { if (queues.get(options.key) === settled) queues.delete(options.key); });
   queues.set(options.key, settled);
   return current;
@@ -124,6 +134,7 @@ async function runBatch({ key, url, picked, parallel, title, noun, helpers, onRe
   const rejected = [...invalid];
   const interrupted = [];
   const succeeded = [];
+  const unconfirmed = [];
   const photoQueue = files.map((_, index) => index).filter((index) => !isVideoFile(files[index]));
   const videoQueue = files.map((_, index) => index).filter((index) => isVideoFile(files[index]));
   const videoCount = videoQueue.length;
@@ -196,7 +207,9 @@ async function runBatch({ key, url, picked, parallel, title, noun, helpers, onRe
       } catch (error) {
         waiting = false;
         if (error?.cause === "unconfirmed") unsure = file.name;
-        if (controller.signal.aborted) { cancelled = true; files.forEach((item, at) => { if (isVideoFile(item)) sentBytes[at] = item.size; }); refresh(); break; }
+        if (controller.signal.aborted) {
+          if (error?.cause === "unconfirmed") unconfirmed.push({ file, name: file.name, reason: "不確定有沒有存入，請重新整理後查看" });
+          cancelled = true; files.forEach((item, at) => { if (isVideoFile(item)) sentBytes[at] = item.size; }); refresh(); break; }
         rejected.push({ file, name: file.name, reason: error?.status ? formatError(error) : "連線中斷太久", video: true });
       }
       complete(index);
@@ -221,7 +234,7 @@ async function runBatch({ key, url, picked, parallel, title, noun, helpers, onRe
   const outcome = { done, skipped, confirmed, videos, rejected, failure, cancelled, unsure, blocked: false };
   const { message, kind } = summarize(outcome, noun, formatError);
   toast(message, kind);
-  report([...rejected, ...interrupted, ...unsent], succeeded);
+  report([...rejected, ...interrupted, ...unsent, ...unconfirmed], succeeded);
   onChange?.(true);
   return outcome;
 }

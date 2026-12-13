@@ -35,13 +35,13 @@ function thumbnails(root) {
  * 預覽格。existing 是作品裡已有的圖片（比對檔名與大小），failed 是上次沒傳成功的檔案。
  * picked() 回傳勾選的檔案，加上格式不合的（交給上傳流程列進失敗清單）。
  */
-export function createPicker({ el, button }, { files, existing = [], failed = new Set(), onChange }) {
+export function createPicker({ el, button }, { files, existing = [], failed = new Set(), selected = false, onChange }) {
   const uploaded = new Set(existing.map((item) => fileKey(item.original_name, item.size_bytes)));
   const invalid = new Map(splitFiles(files).invalid.map((item) => [item.file, item.reason]));
   const items = files.map((file) => {
     const key = fileKey(file.name, file.size);
     const done = uploaded.has(key);
-    return { file, done, bad: invalid.has(file), failed: !done && failed.has(key), on: !done && !invalid.has(file) };
+    return { file, done, bad: invalid.has(file), failed: !done && failed.has(key), on: (selected || !done) && !invalid.has(file) };
   });
   const count = (test) => items.filter(test).length;
   const summary = el("span", { className: "picker-summary", role: "status" });

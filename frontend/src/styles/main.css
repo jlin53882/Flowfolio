@@ -369,7 +369,7 @@ td.numeric, th.numeric { text-align: right; }
 #toast-area { position: fixed; inset: auto 22px 22px auto; display: grid; gap: 8px; margin: 0; padding: 0; overflow: visible; border: 0; background: none; z-index: 20; }
 .toast { max-width: min(360px, calc(100vw - 44px)); padding: 12px 15px; border-radius: 11px; color: white; background: rgba(60, 128, 184, .82); box-shadow: 0 12px 25px rgba(3,10,24,.4); font-size: 16px; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
 .toast.error { background: rgba(185, 90, 106, .82); }
-#upload-area { position: fixed; right: 22px; top: 86px; display: grid; gap: 8px; width: min(320px, calc(100vw - 44px)); z-index: 19; }
+#upload-area { position: fixed; right: 22px; top: 86px; display: grid; gap: 8px; width: min(320px, calc(100vw - 44px)); max-height: calc(100vh - 108px); overflow-y: auto; z-index: 19; }
 .upload-progress { display: grid; gap: 8px; padding: 12px 15px; border-radius: 11px; color: #fff; background: rgb(24 56 84 / 92%); box-shadow: 0 12px 25px rgb(3 10 24 / 40%); font-size: 16px; }
 .upload-title { display: flex; justify-content: space-between; gap: 12px; }
 .upload-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

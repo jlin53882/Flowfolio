@@ -1039,20 +1039,21 @@ async function renderPortfolio(outlet) {
     form.append(fileField);
     const pickerSlot = el("div", { className: "picker-slot" });
     form.append(pickerSlot);
-    const preview = () => {
+    // restored：草稿填回的檔案就是上次勾選要傳的那些，全部維持勾選。
+    const preview = (restored = false) => {
       picker?.destroy();
       const files = [...fileInput.files];
-      picker = files.length ? createPicker(galleryHelpers, { files, existing: editing?.media, failed: editing ? failedBefore(`portfolio:${editing.id}`) : undefined }) : null;
+      picker = files.length ? createPicker(galleryHelpers, { files, existing: editing?.media, failed: editing ? failedBefore(`portfolio:${editing.id}`) : undefined, selected: restored }) : null;
       pickerSlot.replaceChildren(...(picker ? [picker.node] : []));
     };
-    fileInput.addEventListener("change", preview);
+    fileInput.addEventListener("change", () => preview());
     const actions = el("div", { className: "form-actions" });
     actions.append(button(editing ? "儲存作品資訊" : "新增作品", "button primary", undefined, "submit"));
     if (editing) actions.append(button("取消編輯", "button secondary", () => { state.portfolioEditing = null; state.portfolioFormOpen = false; mountForm(); }));
     form.append(actions); next.append(form);
     trackDirty(form);
     formCard = mountCard(formCard, next);
-    if (fileInput.files.length) preview();
+    if (fileInput.files.length) preview(true);
     const formError = el("p", { className: "form-error", role: "alert", hidden: true });
     const showFormError = (message) => { formError.textContent = message; formError.hidden = !message; };
     form.insertBefore(formError, actions);
@@ -1060,10 +1061,10 @@ async function renderPortfolio(outlet) {
     onSubmit(form, () => {
       const chosen = [...fileInput.files];
       const files = picker ? picker.picked() : chosen;
-      // 全部不合格才擋下；有合格的就照常建立，不合格的那幾張在上傳結束時說明。
-      const { files: valid, invalid } = splitFiles(chosen);
+      // 要送出的全部不合格才擋下；有合格的就照常建立，不合格的那幾張在上傳結束時說明。
+      const { files: valid, invalid } = splitFiles(files);
       let problem = "";
-      if (chosen.length && !valid.length) problem = invalidMessage(invalid[0]);
+      if (files.length && !valid.length) problem = invalidMessage(invalid[0]);
       else if (editing && valid.length && isUploading(`portfolio:${editing.id}`)) problem = "這件作品的圖片還在上傳中，傳完再新增。";
       showFormError(problem);
       if (problem) return;
@@ -1224,7 +1225,8 @@ async function uploadPhotos(work, picked) {
   // 作品本身已建立／更新，只有圖片一張都沒成功：切到編輯模式，重試只會補圖，不會再多建一件作品。
   // 使用者正在填表單時不打斷（結束訊息已經說明原因）。
   const form = document.querySelector("#portfolio-form");
-  if (form?.dataset.dirty || state.portfolioEditing || state.route !== "portfolio") return;
+  // 後面還排著同一件作品的下一批時，先不切換。
+  if (isUploading(`portfolio:${work.id}`) || form?.dataset.dirty || state.portfolioEditing || state.route !== "portfolio") return;
   const [first] = outcome.rejected;
   const reason = outcome.failure ? formatError(outcome.failure) : `${first.reason}（${first.name}${outcome.rejected.length > 1 ? ` 等 ${outcome.rejected.length} 張` : ""}）`;
   state.portfolioEditing = { ...work, media: work.media || [] };

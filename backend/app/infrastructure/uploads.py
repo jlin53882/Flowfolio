@@ -71,14 +71,18 @@ def inspect_image(source: BinaryIO | Path) -> tuple[date | None, str]:
     try:
         with Image.open(source, formats=IMAGE_FORMATS) as image:
             mime = FORMAT_TO_TYPE[image.format or ""]
-            taken = _exif_date(image)
-        with Image.open(source, formats=IMAGE_FORMATS) as image, decode_slot(image.size):
-            if mime == "image/png":
-                image.verify()  # 逐段核對檢查碼，不必解碼
-            else:
-                # verify() 看不出 JPEG 沒傳完；用最低解析度解碼整個檔案，少用很多記憶體。
-                image.draft("RGB", (1, 1))
-                image.load()
+            size = image.size
+        with decode_slot(size):
+            # 沒有 EXIF 的 PNG，讀拍攝日期時就會整張解碼，所以也要在名額內。
+            with Image.open(source, formats=IMAGE_FORMATS) as image:
+                taken = _exif_date(image)
+            with Image.open(source, formats=IMAGE_FORMATS) as image:
+                if mime == "image/png":
+                    image.verify()  # 逐段核對檢查碼，不必解碼
+                else:
+                    # verify() 看不出 JPEG 沒傳完；用最低解析度解碼整個檔案，少用很多記憶體。
+                    image.draft("RGB", (1, 1))
+                    image.load()
     except Image.DecompressionBombError as exc:
         raise DomainError("圖片像素數量過大，無法處理", 422, "media_dimensions") from exc
     except Exception as exc:

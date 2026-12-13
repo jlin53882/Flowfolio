@@ -453,3 +453,21 @@ def test_only_one_very_large_image_is_decoded_at_a_time():
     with images.decode_slot((10_000, 10_000)):
         assert images._large_decode.locked()
     assert not images._large_decode.locked()
+
+
+def test_every_decode_of_a_very_large_upload_holds_the_slot(monkeypatch):
+    from app.infrastructure import images, uploads
+    from PIL import PngImagePlugin
+
+    monkeypatch.setattr(images, "LARGE_PIXELS", 1)
+    held = []
+    real_load = PngImagePlugin.PngImageFile.load
+
+    def load(self):
+        held.append(images._large_decode.locked())
+        return real_load(self)
+
+    monkeypatch.setattr(PngImagePlugin.PngImageFile, "load", load)
+    uploads.inspect_image(io.BytesIO(_png("large")))
+    assert held and all(held)
+    assert not images._large_decode.locked()
