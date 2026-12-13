@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections import defaultdict
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, time
 from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import Select, func, or_, select
@@ -31,6 +33,7 @@ from .domain.pricing import (
     quantity_from_milliunits,
     quantity_to_milliunits,
 )
+from .infrastructure.files import has_identical_file
 from .schemas import (
     GoalCreate,
     GoalPatch,
@@ -786,6 +789,39 @@ def get_portfolio(db: Session, item_id: str) -> PortfolioItem:
     if not item:
         raise DomainError("找不到作品", 404, "portfolio_not_found")
     return item
+
+
+# 查重、排序值、寫入一次做完：同時上傳不會重號，斷線重試也不會存成兩張。
+_media_lock = threading.Lock()
+
+
+def add_unique_media(
+    db: Session, media_dir: Path, item_id: str, rows: list[PortfolioMedia]
+) -> list[PortfolioMedia]:
+    """依序把圖片接在作品後面，回傳真正新增的那些；同一件作品裡內容相同的檔案刪掉不建紀錄。
+
+    作品集沒有刪除單張圖片的功能，所以重複的必須在寫入前擋下。
+    """
+    mine = PortfolioMedia.portfolio_item_id == item_id
+    with _media_lock:
+        last = db.scalar(select(func.max(PortfolioMedia.position)).where(mine))
+        position = 0 if last is None else last + 1
+        added = []
+        for row in rows:
+            same_size = select(PortfolioMedia.storage_key).where(
+                mine, PortfolioMedia.size_bytes == row.size_bytes
+            )
+            new_file = media_dir / row.storage_key
+            if has_identical_file(new_file, (media_dir / key for key in db.scalars(same_size))):
+                new_file.unlink()
+                continue
+            row.position = position
+            position += 1
+            db.add(row)
+            db.flush()
+            added.append(row)
+        db.commit()
+    return added
 
 
 def create_portfolio(db: Session, payload: PortfolioCreate) -> dict[str, Any]:

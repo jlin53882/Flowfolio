@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import filecmp
 import io
 import logging
 import threading
@@ -25,6 +24,7 @@ from sqlalchemy.orm import Session
 from .core.config import Settings
 from .core.errors import DomainError
 from .db.models import Photo, PhotoAlbum
+from .infrastructure.files import has_identical_file
 from .infrastructure.images import remove_variants
 
 logger = logging.getLogger(__name__)
@@ -223,14 +223,10 @@ def _already_stored(db: Session, settings: Settings, photo: Photo) -> bool:
     same_size = select(Photo.storage_key).where(
         Photo.album_id == photo.album_id, Photo.size_bytes == photo.size_bytes
     )
-    new_file = settings.media_dir / photo.storage_key
-    for key in db.scalars(same_size).all():
-        try:
-            if filecmp.cmp(settings.media_dir / key, new_file, shallow=False):
-                return True
-        except FileNotFoundError:
-            continue  # 檔案遺失，或比對時剛好被刪除：當作沒有
-    return False
+    return has_identical_file(
+        settings.media_dir / photo.storage_key,
+        (settings.media_dir / key for key in db.scalars(same_size).all()),
+    )
 
 
 def _commit_new_photos(db: Session, settings: Settings, photos: list[Photo]) -> list[Photo]:

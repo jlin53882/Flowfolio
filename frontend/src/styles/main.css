@@ -219,7 +219,7 @@ td.numeric, th.numeric { text-align: right; }
 .page-toolbar .c-field { flex: 1; min-width: 180px; max-width: 360px; }
 .page-toolbar[hidden], .page-header[hidden] { display: none; }
 .page-form-slot > .c-card { max-width: 720px; margin-bottom: 22px; }
-.portfolio-album .gallery-cover { position: relative; }
+.gallery-album .gallery-cover { position: relative; }
 .portfolio-album.is-pending { cursor: default; }
 
 /* 同一列的格子等高，內容靠上排，名稱長短不同時間距才一致；摘要最多兩行。 */

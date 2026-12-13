@@ -654,7 +654,7 @@ test("圖片在背景上傳，期間可切換頁面", async ({ page }) => {
   await expect(page.getByRole("button", { name: "新增待辦" })).toBeVisible();
   await expect(progress).toBeVisible();
   release();
-  await expect(page.locator(".toast", { hasText: "圖片上傳完成" })).toBeVisible();
+  await expect(page.locator(".toast", { hasText: "已上傳 1 張照片" })).toBeVisible();
   await expect(page.locator(".upload-progress")).toHaveCount(0);
 });
 

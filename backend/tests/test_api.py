@@ -262,11 +262,10 @@ def test_portfolio_media_keeps_upload_order(client):
     item_id = client.post(
         "/api/v1/portfolio", json={"date": "2026-11-02", "project": "排序"}
     ).json()["id"]
-    stream = io.BytesIO()
-    Image.new("RGB", (12, 12), "#0f766e").save(stream, format="PNG")
 
     def upload(*names):
-        files = [("files", (name, stream.getvalue(), "image/png")) for name in names]
+        # 內容要不同，否則會被當成重複圖片。
+        files = [("files", (name, _png(name), "image/png")) for name in names]
         return client.post(f"/api/v1/portfolio/{item_id}/media", files=files).json()["media"]
 
     upload("c.png", "a.png")
@@ -358,3 +357,63 @@ def test_export_streams_the_same_structure(client):
         "quotes",
         "portfolio",
     ]
+
+
+def _png(seed: str) -> bytes:
+    """依名字產生內容不同的小圖；同名字得到完全相同的位元組。"""
+    stream = io.BytesIO()
+    color = tuple(sum(seed.encode()) * step % 256 for step in (1, 7, 13))
+    Image.new("RGB", (12, 12), color).save(stream, format="PNG")
+    return stream.getvalue()
+
+
+def _work(client, name):
+    return client.post("/api/v1/portfolio", json={"date": "2026-11-02", "project": name}).json()[
+        "id"
+    ]
+
+
+def _add(client, item_id, *files):
+    parts = [("files", (name, data, "image/png")) for name, data in files]
+    return client.post(f"/api/v1/portfolio/{item_id}/media", files=parts)
+
+
+def test_portfolio_identical_image_is_stored_once_per_work(client):
+    """斷線重試不能變兩張；不同作品可以各存一份。"""
+    first, other = _work(client, "甲"), _work(client, "乙")
+    one = _add(client, first, ("a.png", _png("a"))).json()
+    assert (len(one["media"]), one["skipped"]) == (1, 0)
+    again = _add(
+        client, first, ("again.png", _png("a")), ("b.png", _png("b")), ("b2.png", _png("b"))
+    )
+    assert again.status_code == 201
+    assert again.json()["skipped"] == 2
+    assert [row["original_name"] for row in again.json()["media"]] == ["a.png", "b.png"]
+    assert [row["position"] for row in again.json()["media"]] == [0, 1]
+    assert len(list((get_settings().media_dir / first).iterdir())) == 2
+    assert _add(client, other, ("a.png", _png("a"))).json()["skipped"] == 0
+
+
+def test_portfolio_concurrent_uploads_dedupe_and_keep_positions_unique(client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    item_id = _work(client, "併發")
+    names = ["a", "a", "a", "b", "b", "c"]
+    with ThreadPoolExecutor(6) as pool:
+        responses = list(
+            pool.map(lambda name: _add(client, item_id, (f"{name}.png", _png(name))), names)
+        )
+    assert [response.status_code for response in responses] == [201] * 6
+    assert sum(response.json()["skipped"] for response in responses) == 3
+    media = client.get("/api/v1/portfolio").json()[0]["media"]
+    assert sorted(row["original_name"] for row in media) == ["a.png", "b.png", "c.png"]
+    assert sorted(row["position"] for row in media) == [0, 1, 2]
+    assert len(list((get_settings().media_dir / item_id).iterdir())) == 3
+
+
+def test_portfolio_batch_with_bad_file_still_stores_nothing(client):
+    item_id = _work(client, "整批")
+    response = _add(client, item_id, ("ok.png", _png("ok")), ("bad.png", b"not an image"))
+    assert response.status_code == 422
+    assert client.get("/api/v1/portfolio").json()[0]["media"] == []
+    assert not list((get_settings().media_dir / item_id).glob("*"))

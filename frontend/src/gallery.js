@@ -1,21 +1,18 @@
 // 照片庫：相簿格 → 依拍攝日期分組的照片牆。和作品集互相獨立，資料走 /api/v1/gallery。
-// 共用的畫面工具由 main.js 傳入（h），避免和 main.js 互相匯入。
+// 共用的畫面工具由 main.js 傳入（h），避免和 main.js 互相匯入；上傳流程和作品集共用 uploads.js。
+import { PHOTO_TYPES, UPLOADING_TEXT, isUploading, uploadBatch } from "./uploads.js";
 
 const PAGE_SIZE = 60;
 const MAX_PAGE = 500;
-// 一張一個請求、同時送幾張：省掉每張之間的等待，單張失敗也不會連累整批重傳。
-// （HTTPS 走 HTTP/2 時這幾張共用一條連線，總速度受傳輸路徑限制。）
-// 圖片一律以原檔上傳，不在瀏覽器端壓縮或縮小。
+// 同時傳幾張：省掉每張之間的等待。（HTTPS 走 HTTP/2 時共用一條連線，總速度受傳輸路徑限制。）
 const UPLOAD_PARALLEL = 3;
-const UPLOAD_RETRIES = 2;
-// 伺服器只拒絕那一張（尺寸、格式或內容不符）的狀態碼：跳過它，其餘照傳。
-const FILE_REJECTED = [413, 422];
-const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const WEEKDAYS = "日一二三四五六";
 const API = "/api/v1/gallery";
 
 // 切換頁面再回來時先顯示上次讀到的相簿，再向伺服器更新。
 let albumCache = null;
+// 上傳開始或結束時重畫目前的畫面；換畫面時由新畫面接手，所以切走再回來也正確。
+let onUploadChange = () => {};
 
 export function dayLabel(isoDate, now = new Date()) {
   const [year, month, day] = isoDate.split("-").map(Number);
@@ -40,21 +37,14 @@ export function groupByDay(photos) {
   return groups;
 }
 
-export function checkFiles(files) {
-  for (const file of files) {
-    if (!ALLOWED_TYPES.includes(file.type)) return `「${file.name}」不是 JPG、PNG 或 WebP 圖片。`;
-  }
-  return "";
-}
-
 export async function renderGallery(outlet, h) {
-  const { el, button, api, upload, toast, formatError, emptyState, pageFrame } = h;
+  const { el, button, api, toast, formatError, emptyState, pageFrame } = h;
   // 使用者離開這一頁或換到別的畫面後，舊的非同步結果不能再動畫面。
   let screen = 0;
   const isLive = (id) => id === screen && outlet.isConnected;
 
   function pickFiles(onPick) {
-    const input = el("input", { type: "file", accept: ALLOWED_TYPES.join(","), multiple: "", hidden: "" });
+    const input = el("input", { type: "file", accept: PHOTO_TYPES.join(","), multiple: "", hidden: "" });
     input.addEventListener("change", () => { if (input.files.length) onPick([...input.files]); input.remove(); });
     document.body.append(input);
     input.click();
@@ -89,21 +79,32 @@ export async function renderGallery(outlet, h) {
       albums.forEach((album) => grid.append(albumCard(album)));
     }
 
-    if (albumCache) draw(albumCache);
-    try {
-      const albums = await api(`${API}/albums`);
-      albumCache = albums;
-      if (isLive(id)) draw(albums);
-    } catch (error) {
-      if (!isLive(id)) return;
-      if (albumCache) toast("無法更新，畫面是上次讀到的資料", "error");
-      else grid.replaceChildren(emptyState(formatError(error)));
+    async function refresh() {
+      try {
+        const albums = await api(`${API}/albums`);
+        albumCache = albums;
+        if (isLive(id)) draw(albums);
+      } catch (error) {
+        if (!isLive(id)) return;
+        if (albumCache) toast("無法更新，畫面是上次讀到的資料", "error");
+        else grid.replaceChildren(emptyState(formatError(error)));
+      }
     }
+
+    onUploadChange = (_albumId, finished) => {
+      if (!isLive(id)) return;
+      if (finished) refresh();
+      else if (albumCache) draw(albumCache);
+    };
+    if (albumCache) draw(albumCache);
+    await refresh();
   }
 
   function albumCard(album) {
     const node = el("button", { className: "gallery-album", type: "button", "aria-label": `開啟相簿「${album.name}」，${album.photo_count} 個項目` });
-    node.append(cover(album), el("strong", { text: album.name }), el("small", { text: `${album.photo_count} 個項目` }));
+    const box = cover(album);
+    if (isUploading(`gallery:${album.id}`)) box.append(el("span", { className: "upload-badge", role: "status", text: UPLOADING_TEXT }));
+    node.append(box, el("strong", { text: album.name }), el("small", { text: `${album.photo_count} 個項目` }));
     node.addEventListener("click", () => showAlbum(album));
     return node;
   }
@@ -130,10 +131,15 @@ export async function renderGallery(outlet, h) {
     const back = el("button", { className: "gallery-back", type: "button", "aria-label": "返回相簿", text: "←" });
     back.addEventListener("click", showAlbums);
     const selectButton = button("選取", "button secondary", () => setSelecting(!selecting));
-    const uploadButton = button("⬆ 上傳照片", "button primary", () => pickFiles(uploadFiles));
+    const makeUploadButton = () => {
+      const node = button("⬆ 上傳照片", "button primary", () => pickFiles(uploadFiles));
+      node.dataset.upload = "true";
+      node.disabled = isUploading(`gallery:${album.id}`);
+      return node;
+    };
     const renameButton = button("重新命名", "button ghost", renameAlbum);
     const removeButton = button("刪除相簿", "button danger", removeAlbum);
-    const actions = el("div", { className: "gallery-actions" }, [selectButton, uploadButton, renameButton, removeButton]);
+    const actions = el("div", { className: "gallery-actions" }, [selectButton, makeUploadButton(), renameButton, removeButton]);
     const header = el("div", { className: "gallery-crumb" }, [back, title, actions]);
     const selectionBar = el("div", { className: "gallery-selection", hidden: "" });
     const selectionText = el("span", { role: "status" });
@@ -142,10 +148,17 @@ export async function renderGallery(outlet, h) {
     selectionBar.append(selectionText, selectAll, deleteSelected);
     const content = el("div", { className: "gallery-content" });
     const more = button("顯示更多", "ghost small load-more", () => loadNext());
-    const frame = el("div", { className: "page-frame gallery-album-page" }, [header, selectionBar, content]);
+    const uploadingStatus = el("p", { className: "muted", role: "status", text: UPLOADING_TEXT });
+    const frame = el("div", { className: "page-frame gallery-album-page" }, [header, selectionBar, uploadingStatus, content]);
     outlet.replaceChildren(frame);
 
     const observer = new IntersectionObserver((entries) => { if (entries.some((entry) => entry.isIntersecting)) loadNext(); }, { rootMargin: "600px" });
+
+    function syncUploading() {
+      const running = isUploading(`gallery:${album.id}`);
+      uploadingStatus.hidden = !running;
+      frame.querySelectorAll("[data-upload]").forEach((node) => { node.disabled = running; });
+    }
 
     function setSelecting(value) {
       selecting = value;
@@ -174,7 +187,7 @@ export async function renderGallery(outlet, h) {
       observer.disconnect();
       content.replaceChildren();
       if (!photos.length) {
-        content.append(emptyState("這個相簿還沒有照片", button("⬆ 上傳照片", "button primary", () => pickFiles(uploadFiles))));
+        content.append(emptyState("這個相簿還沒有照片", makeUploadButton()));
         return;
       }
       groupByDay(photos).forEach((group) => {
@@ -239,77 +252,22 @@ export async function renderGallery(outlet, h) {
       } finally { busy = false; }
     }
 
-    // 連線中斷才重試；伺服器已回應（例如格式不符）的錯誤重試也一樣，直接回報。
-    async function sendOne(file, onProgress) {
-      for (let attempt = 0; ; attempt += 1) {
-        const data = new FormData();
-        data.append("files", file);
-        try {
-          const result = await upload(`${API}/albums/${album.id}/photos`, data, onProgress);
-          return { ...result, retried: attempt > 0 };
-        } catch (error) {
-          if (error?.status || attempt >= UPLOAD_RETRIES) throw error;
-          onProgress(0);
-          await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
-        }
-      }
-    }
-
-    async function uploadFiles(picked) {
-      // 不合格的那幾張先挑掉並在最後說明，其餘照傳。
-      const files = picked.filter((file) => !checkFiles([file]));
-      const rejected = picked.filter((file) => !files.includes(file)).map((file) => checkFiles([file]));
-      if (!files.length) { toast(rejected[0], "error"); return; }
-      const totalBytes = files.reduce((sum, file) => sum + file.size, 0) || 1;
-      const progress = h.uploadProgress(`${album.name}（${files.length} 張）`, totalBytes);
-      const sentBytes = files.map(() => 0);
-      let done = 0;
-      let skipped = 0;
-      let next = 0;
-      let failure = null;
-      let latest = null;
-      const refresh = () => progress.update(
-        sentBytes.reduce((sum, value) => sum + value, 0) / totalBytes,
-        `已完成 ${done + skipped}／${files.length} 張`,
-      );
-      async function worker() {
-        // 整批性的錯誤（斷線、相簿不見）就不再開始新的，已經在傳的讓它傳完。
-        while (!failure && next < files.length) {
-          const index = next++;
-          try {
-            const result = await sendOne(files[index], (fraction) => { sentBytes[index] = fraction * files[index].size; refresh(); });
-            // 重試才發現「已經有了」，代表是前一次其實傳成功了。
-            if (result.skipped && !result.retried) skipped += 1;
-            else done += 1;
-            if (!latest || result.album.photo_count >= latest.photo_count) latest = result.album;
-          } catch (error) {
-            if (!FILE_REJECTED.includes(error?.status)) { failure = failure || error; continue; }
-            rejected.push(`${files[index].name}：${formatError(error)}`);
-          }
-          sentBytes[index] = files[index].size;
-          refresh();
-        }
-      }
-      function report() {
-        const already = skipped ? `，${skipped} 張相簿裡已經有了` : "";
-        if (failure) toast(done ? `已上傳 ${done} 張，其餘沒有成功：${formatError(failure)}` : `照片沒有上傳成功：${formatError(failure)}`, "error");
-        else if (rejected.length) toast(`已上傳 ${done} 張${already}，${rejected.length} 張沒有成功（${rejected[0]}）`, "error");
-        else toast(done ? `已上傳 ${done} 張照片${already}` : `這 ${skipped} 張相簿裡都已經有了`);
-      }
-      await h.track(async () => {
-        try {
-          refresh();
-          await Promise.all(Array.from({ length: Math.min(UPLOAD_PARALLEL, files.length) }, worker));
-          if (latest) {
-            album = { ...album, ...latest };
-            albumCache = (albumCache || []).map((row) => (row.id === album.id ? album : row));
-          }
-          report();
-        } finally { progress.close(); }
+    function uploadFiles(picked) {
+      const target = album;
+      return uploadBatch({
+        key: `gallery:${target.id}`,
+        url: `${API}/albums/${target.id}/photos`,
+        picked,
+        parallel: UPLOAD_PARALLEL,
+        title: target.name,
+        noun: "相簿",
+        helpers: h,
+        // 同時傳好幾張，回應順序不一定：只用照片數沒有變少的那份相簿資料。
+        onResult: ({ album: latest }) => {
+          albumCache = (albumCache || []).map((row) => (row.id === latest.id && latest.photo_count >= row.photo_count ? latest : row));
+        },
+        onChange: (finished) => onUploadChange(target.id, finished),
       });
-      if ((done || skipped) && isLive(id)) {
-        try { await reload(); } catch (error) { toast(formatError(error), "error"); }
-      }
     }
 
     async function removePhotos() {
@@ -359,6 +317,12 @@ export async function renderGallery(outlet, h) {
       } catch (error) { toast(formatError(error), "error"); }
     }
 
+    onUploadChange = (albumId, finished) => {
+      if (!isLive(id) || albumId !== album.id) return;
+      syncUploading();
+      if (finished) reload().catch((error) => toast(formatError(error), "error"));
+    };
+    syncUploading();
     try {
       await reload();
     } catch (error) {

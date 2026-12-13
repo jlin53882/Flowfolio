@@ -1,8 +1,9 @@
-import { api, ApiError, upload } from "./api/client.js";
+import { api, ApiError } from "./api/client.js";
 import { addItem, moveGoal, removeItem, updateItem } from "./api/changes.js";
 import { load, loadMore, mutate, prefetch, refreshSummaries } from "./api/store.js";
 import { dateText, duration, hours, money, monthOf, today } from "./utils/format.js";
 import { renderGallery } from "./gallery.js";
+import { PHOTO_TYPES, UPLOADING_TEXT, invalidMessage, isUploading, splitFiles, uploadBatch } from "./uploads.js";
 import "./styles/kai-font.css";
 import "./styles/main.css";
 
@@ -78,7 +79,6 @@ function button(label, className = "secondary", onClick, type = "button") {
 let reloadPage = () => {};
 // 尚未完成的寫入與上傳，離開網頁前要提醒。
 let unsaved = 0;
-const uploading = new Set();
 // 送出失敗的表單內容，讓使用者不必重打。
 const drafts = {};
 let pendingSerial = 0;
@@ -956,16 +956,6 @@ async function renderTaskPage(outlet, page) {
 const renderTodos = (outlet) => renderTaskPage(outlet, TODO_PAGE);
 const renderGoals = (outlet) => renderTaskPage(outlet, GOAL_PAGE);
 
-const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
-
-// 送出前先檢查圖片格式（與後端限制一致），避免作品建立後才發現圖片被拒絕。
-function checkPhotos(files) {
-  for (const file of files) {
-    if (!PHOTO_TYPES.includes(file.type)) return `「${file.name}」不是 JPG、PNG 或 WebP 圖片（手機的 HEIC 格式需先轉成 JPG）。`;
-  }
-  return "";
-}
-
 async function renderPortfolio(outlet) {
   const frame = pageFrame("日常紀錄", "作品集", "作品只存於本機資料目錄；圖片透過 media ID 取用，不暴露磁碟路徑。");
   const header = frame.querySelector(".page-header");
@@ -1012,7 +1002,11 @@ async function renderPortfolio(outlet) {
     if (state.portfolioError) { showFormError(state.portfolioError); state.portfolioError = ""; }
     onSubmit(form, () => {
       const files = [...fileInput.files];
-      const problem = checkPhotos(files);
+      // 全部不合格才擋下；有合格的就照常建立，不合格的那幾張在上傳結束時說明。
+      const { files: valid, invalid } = splitFiles(files);
+      let problem = "";
+      if (files.length && !valid.length) problem = invalidMessage(invalid[0]);
+      else if (editing && valid.length && isUploading(`portfolio:${editing.id}`)) problem = "這件作品的圖片還在上傳中，傳完再新增。";
       showFormError(problem);
       if (problem) return;
       const body = { date: getValue(form, '[name="date"]'), project: getValue(form, '[name="project"]'), category: getValue(form, '[name="category"]') || "未分類", content: getValue(form, '[name="content"]') };
@@ -1047,9 +1041,7 @@ async function renderPortfolio(outlet) {
     input.addEventListener("change", () => {
       const files = [...input.files];
       input.remove();
-      const problem = checkPhotos(files);
-      if (problem) toast(problem, "error");
-      else if (files.length) uploadPhotos(item, files);
+      if (files.length) uploadPhotos(item, files);
     });
     document.body.append(input);
     input.click();
@@ -1135,34 +1127,33 @@ function uploadProgress(title, totalBytes) {
   };
 }
 
-// 圖片在背景上傳，不擋其他操作。
-async function uploadPhotos(work, files) {
-  uploading.add(work.id);
-  unsaved += 1;
-  reloadPage({ local: true });
-  const data = new FormData();
-  files.forEach((file) => data.append("files", file));
-  const progress = uploadProgress(`${work.project}（${files.length} 張）`, files.reduce((sum, file) => sum + file.size, 0));
-  try {
-    const updated = await upload(`/api/v1/portfolio/${work.id}/media`, data, progress.update);
-    uploading.delete(work.id);
-    await mutate(updateItem("portfolio", work.id, updated), async () => updated, () => {});
-    toast("圖片上傳完成");
-  } catch (error) {
-    const message = `作品資訊已儲存，但圖片沒有上傳成功：${formatError(error)}`;
-    uploading.delete(work.id);
-    // 作品本身已建立／更新，只有圖片失敗：切到編輯模式，重試只會補圖，不會再多建一件作品。
-    // 使用者正在填表單時不打斷，只提示。
-    const form = document.querySelector("#portfolio-form");
-    if (form?.dataset.dirty || state.portfolioEditing) { toast(message, "error"); return; }
-    state.portfolioEditing = { ...work, media: work.media || [] };
-    state.portfolioError = message;
-    if (state.route === "portfolio") renderShell(); else toast(message, "error");
-  } finally {
-    progress.close();
-    unsaved -= 1;
-    reloadPage();
-  }
+// 圖片在背景一張接一張上傳（作品集照送達順序排列，所以不並行），不擋其他操作。
+async function uploadPhotos(work, picked) {
+  let updated = null;
+  const outcome = await uploadBatch({
+    key: `portfolio:${work.id}`,
+    url: `/api/v1/portfolio/${work.id}/media`,
+    picked,
+    parallel: 1,
+    title: work.project,
+    noun: "作品",
+    helpers: galleryHelpers,
+    onResult: (result) => { updated = result; },
+    onChange: (finished) => { if (!finished) reloadPage({ local: true }); },
+  });
+  if (outcome.blocked) return;
+  if (updated) await mutate(updateItem("portfolio", work.id, updated), async () => updated, () => {});
+  reloadPage();
+  if (outcome.done || outcome.skipped) return;
+  // 作品本身已建立／更新，只有圖片一張都沒成功：切到編輯模式，重試只會補圖，不會再多建一件作品。
+  // 使用者正在填表單時不打斷（結束訊息已經說明原因）。
+  const form = document.querySelector("#portfolio-form");
+  if (form?.dataset.dirty || state.portfolioEditing || state.route !== "portfolio") return;
+  const [first] = outcome.rejected;
+  const reason = outcome.failure ? formatError(outcome.failure) : `${first.reason}（${first.name}${outcome.rejected.length > 1 ? ` 等 ${outcome.rejected.length} 張` : ""}）`;
+  state.portfolioEditing = { ...work, media: work.media || [] };
+  state.portfolioError = `作品資訊已儲存，但圖片沒有上傳成功：${reason}`;
+  renderShell();
 }
 
 const portfolioKey = (term = "") => `/api/v1/portfolio?search=${encodeURIComponent(term)}`;
@@ -1196,7 +1187,7 @@ function renderPortfolioAlbums(host, key, entry, open) {
     const cover = el("div", { className: `gallery-cover count-${Math.min(media.length, 6)}` });
     if (!media.length) cover.append(el("span", { className: "gallery-cover-empty", "aria-hidden": "true", text: "▦" }));
     media.slice(0, 6).forEach((photo, index) => cover.append(el("img", { src: (index === 0 ? photo.card_url : photo.thumb_url) || photo.url, alt: "", loading: "lazy", decoding: "async" })));
-    if (uploading.has(item.id)) cover.append(el("span", { className: "upload-badge", role: "status", text: "圖片上傳中…" }));
+    if (isUploading(`portfolio:${item.id}`)) cover.append(el("span", { className: "upload-badge", role: "status", text: UPLOADING_TEXT }));
     const dateLine = el("span", { className: "portfolio-dateline" }, [el("span", { className: "portfolio-date", text: dateText(item.date) }), el("small", { text: `${media.length} 個項目` })]);
     node.append(cover, dateLine, el("strong", { text: item.project }));
     if (item.content) node.append(el("span", { className: "portfolio-summary", text: item.content }));
@@ -1213,7 +1204,7 @@ function renderPortfolioDetail(host, item, { back, edit, remove, addPhotos }) {
   backButton.addEventListener("click", back);
   const uploadButton = () => {
     const node = button("⬆ 上傳照片", "button primary", () => addPhotos(item));
-    node.disabled = uploading.has(item.id);
+    node.disabled = isUploading(`portfolio:${item.id}`);
     return node;
   };
   const actions = el("div", { className: "gallery-actions" }, [uploadButton(), button("編輯", "button secondary", () => edit(item)), button("刪除", "button danger", () => remove(item))]);
@@ -1222,7 +1213,7 @@ function renderPortfolioDetail(host, item, { back, edit, remove, addPhotos }) {
     el("p", { className: "muted portfolio-meta", text: `${dateText(item.date)}・${item.category}・${media.length} 個項目` }),
     el("p", { className: "portfolio-content", text: item.content || "尚未填寫內容" }),
   );
-  if (uploading.has(item.id)) host.append(el("p", { className: "muted", role: "status", text: "圖片上傳中…" }));
+  if (isUploading(`portfolio:${item.id}`)) host.append(el("p", { className: "muted", role: "status", text: UPLOADING_TEXT }));
   if (!media.length) { host.append(emptyState("這件作品還沒有圖片", uploadButton())); return; }
   const grid = el("div", { className: "gallery-grid" });
   media.forEach((photo, index) => {
@@ -1322,7 +1313,7 @@ function openImageViewer(media, index, options = {}) {
 
 // 照片庫放在 gallery.js，共用的畫面工具與「未完成工作」計數由這裡交給它。
 const galleryHelpers = {
-  el, button, api, upload, toast, formatError, emptyState, pageFrame, uploadProgress, openImageViewer, preloadImage,
+  el, button, api, toast, formatError, emptyState, pageFrame, uploadProgress, openImageViewer, preloadImage,
   async track(task) { unsaved += 1; try { return await task(); } finally { unsaved -= 1; } },
 };
 

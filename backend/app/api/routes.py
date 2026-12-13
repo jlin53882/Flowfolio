@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from PIL import Image
-from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
@@ -36,6 +36,7 @@ from ..schemas import (
 )
 from ..services import (
     _load_quote,
+    add_unique_media,
     analytics,
     create_goal,
     create_portfolio,
@@ -308,8 +309,7 @@ async def add_portfolio_media(
     settings = get_settings()
     settings.media_dir.mkdir(parents=True, exist_ok=True)
     created: list[Path] = []
-    pending: list[tuple[str, Path]] = []
-    added: list[PortfolioMedia] = []
+    rows: list[PortfolioMedia] = []
     allowed = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
     try:
         for file in files:
@@ -330,8 +330,7 @@ async def add_portfolio_media(
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
             created.append(destination)
-            pending.append((media_id, destination))
-            added.append(
+            rows.append(
                 PortfolioMedia(
                     id=media_id,
                     portfolio_item_id=item.id,
@@ -342,26 +341,18 @@ async def add_portfolio_media(
                     missing=False,
                 )
             )
-        # 排序值在讀完所有檔案後才指定（之後到 commit 沒有 await），
-        # 依選取順序接在現有圖片後面，同時上傳也不會重號。
-        last = db.scalar(
-            select(func.max(PortfolioMedia.position)).where(
-                PortfolioMedia.portfolio_item_id == item.id
-            )
-        )
-        start = 0 if last is None else last + 1
-        for position, media in enumerate(added, start):
-            media.position = position
-        db.add_all(added)
-        db.commit()
+        added = await run_in_threadpool(add_unique_media, db, settings.media_dir, item.id, rows)
     except Exception:
         db.rollback()
         for path in created:
             path.unlink(missing_ok=True)
         raise
-    for media_id, destination in pending:
-        background.add_task(ensure_variants, settings, media_id, destination)
-    return portfolio_to_dict(get_portfolio(db, item.id))
+    for media in added:
+        path = settings.media_dir / media.storage_key
+        background.add_task(ensure_variants, settings, media.id, path)
+    result = portfolio_to_dict(get_portfolio(db, item.id))
+    result["skipped"] = len(rows) - len(added)
+    return result
 
 
 @router.delete("/portfolio/{item_id}", status_code=204)

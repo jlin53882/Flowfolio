@@ -318,6 +318,12 @@ async function scenario(page, viewport, origin) {
   await button("⬆ 上傳照片").click();
   const workPicker = await workChooser;
   await measure("作品集：上傳 1 張", () => workPicker.setFiles({ name: "p.jpg", mimeType: "image/jpeg", buffer: images["/mock-img/view.jpg"] }), "$$('.gallery-photo').length === 33", "$('.upload-progress') || $('.portfolio-detail [role=\"status\"]')");
+  // 逐張上傳：三張依序送出，全部顯示出來才算完成。
+  const moreChooser = page.waitForEvent("filechooser");
+  await button("⬆ 上傳照片").click();
+  const morePicker = await moreChooser;
+  const morePhotos = [1, 2, 3].map((n) => ({ name: `q${n}.jpg`, mimeType: "image/jpeg", buffer: images["/mock-img/view.jpg"] }));
+  await measure("作品集：上傳 3 張", () => morePicker.setFiles(morePhotos), "$$('.gallery-photo').length === 36", "$('.upload-progress') || $('.portfolio-detail [role=\"status\"]')");
   await measure("作品集：返回相簿格", click(button("返回作品集")), "$$('.portfolio-album').length === 4");
   await measure("作品集：搜尋", fill('.page-toolbar [name="search"]', "作品 2"), "$$('.portfolio-album').length === 1");
   await page.locator('.page-toolbar [name="search"]').fill("");
