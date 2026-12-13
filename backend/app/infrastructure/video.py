@@ -41,6 +41,11 @@ TONEMAP = (
 FIT = "scale='min(1600,iw)':'min(1600,ih)':force_original_aspect_ratio=decrease"
 
 _ffmpeg_lock = threading.Lock()
+# Windows：低優先權，不搶網站本身的 CPU；另開看不見的主控台，不沿用服務的
+# （服務若失去主控台，沿用的話子程序會一啟動就失敗）。
+PROCESS_FLAGS = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) | getattr(
+    subprocess, "CREATE_NO_WINDOW", 0
+)
 
 
 @dataclass(frozen=True)
@@ -77,8 +82,7 @@ def _run(command: list[str]) -> subprocess.CompletedProcess[bytes]:
             capture_output=True,
             timeout=TIMEOUT_SECONDS,
             check=False,
-            # Windows：低優先權，不搶網站本身的 CPU。
-            creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0),
+            creationflags=PROCESS_FLAGS,
         )
 
 
@@ -98,10 +102,12 @@ def _local_date(value: str | None, *, to_local: bool) -> date | None:
         stamp = datetime.fromisoformat(value.strip())
     except ValueError:
         return None
+    # 沒設定時間的檔案常寫成 1904 或 1970 年；Windows 也無法轉換那麼早的時間。
+    if stamp.year < 2000:
+        return None
     if to_local and stamp.tzinfo:
         stamp = stamp.astimezone()
-    # 沒設定時間的檔案常寫成 1904 或 1970 年。
-    return stamp.date() if stamp.year >= 2000 else None
+    return stamp.date()
 
 
 def _rotation(stream: dict) -> int:
@@ -117,15 +123,20 @@ def probe(settings: Settings, path: Path) -> VideoInfo:
     if not tools:
         raise DomainError("伺服器找不到 ffmpeg，目前不能收影片", 503, "video_unavailable")
     invalid = DomainError("影片內容無法驗證", 422, "invalid_video")
+    # 檢查工具本身跑不起來是伺服器的問題，不能讓人以為影片壞了。
+    unavailable = DomainError("伺服器目前無法檢查影片，請稍後再試", 503, "video_unavailable")
     try:
         result = _run(
             [tools[1], "-v", "error", "-print_format", "json", "-show_format", "-show_streams"]
             + _input_options(path)
         )
         if result.returncode != 0:
+            reason = result.stderr.decode("utf-8", "replace").strip()
+            logger.warning("ffprobe 失敗（結束碼 %s）：%s", result.returncode, reason[-500:])
             if b"not on whitelist" in result.stderr:
                 raise DomainError("只接受 H.264、HEVC 或 AV1 的影片", 422, "video_codec")
-            raise invalid
+            # ffprobe 讀不了檔案一定會寫出原因；什麼都沒寫代表它沒有跑起來。
+            raise invalid if reason else unavailable
         data = json.loads(result.stdout)
         stream = next(
             (
@@ -163,7 +174,11 @@ def probe(settings: Settings, path: Path) -> VideoInfo:
         )
     except DomainError:
         raise
-    except (subprocess.TimeoutExpired, OSError, ValueError, TypeError) as exc:
+    except OSError as exc:
+        logger.warning("無法執行 ffprobe", exc_info=True)
+        raise unavailable from exc
+    except (subprocess.TimeoutExpired, ValueError, TypeError) as exc:
+        logger.warning("影片資訊讀取失敗", exc_info=True)
         raise invalid from exc
 
 

@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 from app.core.config import get_settings
+from app.core.errors import DomainError
+from app.infrastructure import video as video_tools
 from app.video_uploads import append_chunk, cleanup_stale
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -317,3 +319,22 @@ def test_video_upload_is_limited_to_tailscale_and_local(
         assert remote.put(
             f"{API}/video-uploads/{'0' * 32}?offset=0", content=b"x", headers=headers
         ).status_code == 403
+
+
+@pytest.mark.parametrize("failure", ["cannot_start", "died_silently"])
+def test_broken_ffprobe_is_a_server_error_not_a_bad_video(monkeypatch, tmp_path, failure):
+    def run(command):
+        if failure == "cannot_start":
+            raise OSError("cannot start")
+        return subprocess.CompletedProcess(command, 0xC0000142, b"", b"")
+
+    monkeypatch.setattr(video_tools, "_run", run)
+    with pytest.raises(DomainError) as caught:
+        video_tools.probe(get_settings(), tmp_path / "x.mp4")
+    assert caught.value.status_code == 503
+
+
+def test_unset_creation_time_is_ignored():
+    # 1904 年在 Windows 上轉時區會出錯，不能因此拒收整支影片。
+    assert video_tools._local_date("1904-01-01T00:00:00.000000Z", to_local=True) is None
+    assert video_tools._local_date("2026-04-03T00:27:18.000000Z", to_local=True) is not None
