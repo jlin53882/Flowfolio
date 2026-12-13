@@ -11,6 +11,8 @@ if (-not (Test-Path (Join-Path $Root "frontend\dist\index.html"))) {
     throw "找不到前端編譯輸出，請先執行 scripts/windows/build-web.ps1"
 }
 
+# 升級 ffmpeg 後資料夾會換名字；還沒重新登入的程式拿到的是舊 PATH，這裡補上目前的設定。
+$env:Path = @($env:Path, [Environment]::GetEnvironmentVariable("Path", "Machine"), [Environment]::GetEnvironmentVariable("Path", "User")) -join ";"
 uv run alembic upgrade head
 Write-Host "Flowfolio $($FlowfolioSettings.Environment) 正式服務將啟動於 http://$($FlowfolioSettings.LocalHost):$($FlowfolioSettings.Port)" -ForegroundColor Green
 "===== Flowfolio 正式服務啟動 $(Get-Date -Format o) =====" | Tee-Object -FilePath $ServerLog -Append
