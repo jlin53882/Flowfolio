@@ -44,6 +44,11 @@ def ensure_free_space(directory: Path, needed: int = 0) -> None:
         raise DomainError("磁碟空間不足，請先清出空間再試", 507, "storage_full")
 
 
+# 正在接收的每個上傳還會用到多少空間。所有上傳一起算，才不會各自檢查都通過、合起來卻塞滿磁碟。
+# 只在事件迴圈裡讀寫，不需要鎖。
+_reserved: dict[object, int] = {}
+
+
 class RequestGuard:
     """邊收邊檢查請求大小：JSON 有上限，上傳檔案不可用完磁碟。"""
 
@@ -56,34 +61,39 @@ class RequestGuard:
             return
         headers = Headers(scope=scope)
         is_upload = headers.get("content-type", "").lower().startswith("multipart/form-data")
-        received = 0
-        checked = None
-
-        def check(size: int) -> None:
-            nonlocal checked
-            if not is_upload:
-                if size > MAX_JSON_BYTES:
-                    raise RequestRejected(413, "請求內容太大")
-                return
-            if checked is not None and size - checked < CHECK_EVERY_BYTES:
-                return
-            checked = size
-            # 上傳內容先暫存在系統暫存目錄，再複製到資料目錄。
-            for directory in (Path(tempfile.gettempdir()), get_settings().media_dir):
-                if not has_free_space(directory, max(0, declared - received)):
-                    raise RequestRejected(507, "磁碟空間不足，請先清出空間再試")
-
         length = headers.get("content-length", "")
         declared = int(length) if length.isascii() and length.isdigit() else 0
+        received = 0
+        next_check = 0
+        upload = object()
+
+        def check() -> None:
+            nonlocal next_check
+            if not is_upload:
+                if max(declared, received) > MAX_JSON_BYTES:
+                    raise RequestRejected(413, "請求內容太大")
+                return
+            # 上傳內容先暫存在系統暫存目錄，再複製到資料目錄，所以要留兩份的空間。
+            _reserved[upload] = max(declared, received) * 2 - received
+            if received < next_check:
+                return
+            next_check = received + CHECK_EVERY_BYTES
+            needed = sum(_reserved.values())
+            for directory in (Path(tempfile.gettempdir()), get_settings().media_dir):
+                if not has_free_space(directory, needed):
+                    raise RequestRejected(507, "磁碟空間不足，請先清出空間再試")
 
         async def guarded_receive():
             nonlocal received
-            if checked is None and received == 0:
-                check(declared)
+            if received == 0:
+                check()
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                check(received)
+                check()
             return message
 
-        await self.app(scope, guarded_receive, send)
+        try:
+            await self.app(scope, guarded_receive, send)
+        finally:
+            _reserved.pop(upload, None)

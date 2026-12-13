@@ -63,7 +63,10 @@ function Close-PreviousFunnel {
     if (-not $endpoint) {
         return
     }
-    if (-not (Test-FlowfolioFunnelTarget -Endpoint $endpoint -LocalPort $previousState.LocalPort)) {
+    if (-not (Test-FlowfolioFunnelTarget -Endpoint $endpoint -LocalPort $previousPorts)) {
+        if (Test-FlowfolioFunnelTarget -Endpoint $endpoint -LocalPort $previousPorts -AllowOtherPaths) {
+            throw "先前的公開入口 port $oldPort 還和其他服務共用，無法由 Flowfolio 關閉。請先執行 tailscale funnel status 確認，手動移除它的根路徑後再試。"
+        }
         Write-Log "port $oldPort 現在是其他服務使用，不更動。" Yellow
         return
     }
@@ -77,7 +80,7 @@ function Assert-FunnelPortAvailable {
         # 入口已經指向這個服務，或是 Flowfolio 自己先前開的（本機 port 改過）。
         $ours = Test-FlowfolioFunnelTarget -Endpoint $endpoint -LocalPort $EffectivePort
         if (-not $ours -and $previousState -and [int]$previousState.FunnelPort -eq $FunnelPort) {
-            $ours = Test-FlowfolioFunnelTarget -Endpoint $endpoint -LocalPort $previousState.LocalPort
+            $ours = Test-FlowfolioFunnelTarget -Endpoint $endpoint -LocalPort $previousPorts
         }
         if (-not $ours) {
             throw "Tailscale Funnel HTTPS port $FunnelPort 已被其他服務使用；Flowfolio 不會覆蓋既有設定。請在 .env 設定未使用的 FLOWFOLIO_FUNNEL_PORT。"
@@ -87,6 +90,13 @@ function Assert-FunnelPortAvailable {
 
     if ($funnelStatus.TCP -and $funnelStatus.TCP.PSObject.Properties[$FunnelPort.ToString()]) {
         throw "Tailscale Funnel port $FunnelPort 已被其他 TCP 服務使用；Flowfolio 不會覆蓋既有設定。請在 .env 設定未使用的 FLOWFOLIO_FUNNEL_PORT。"
+    }
+}
+
+# 以 Funnel 實際轉送的位址確認：FLOWFOLIO_HOST 設成別的網卡時，127.0.0.1 上可能是其他程式。
+function Assert-FunnelTargetIsFlowfolio {
+    if (-not (Test-FlowfolioHealth -Url "http://127.0.0.1:$EffectivePort/health")) {
+        throw "Funnel 會轉送到 127.0.0.1:$EffectivePort，但那裡不是 Flowfolio；沒有公開。請把 FLOWFOLIO_HOST 設為 127.0.0.1。"
     }
 }
 
@@ -117,6 +127,9 @@ function Start-LocalService {
         throw "port $EffectivePort 已有程式在使用，但不是正常運作的 Flowfolio；沒有公開。請查看 reports\server-prod.log 或更換 FLOWFOLIO_PORT。"
     }
 
+    if ($Recovery -and (Get-FlowfolioStopMode -Path $StopFile) -eq "maintenance") {
+        throw "維護模式中，自動復原不會啟動本機服務。"
+    }
     $serverScript = Join-Path $PSScriptRoot "start-prod.ps1"
     if (-not (Test-Path -LiteralPath $serverScript)) {
         throw "找不到正式服務啟動腳本：$serverScript"
@@ -151,6 +164,7 @@ try {
     Assert-StillWanted
     $TailscalePath = Get-FlowfolioTailscalePath
     $previousState = Get-FlowfolioFunnelState -Path $FunnelStateFile
+    $previousPorts = Get-FlowfolioStatePorts -State $previousState
     $funnelStatus = Get-FlowfolioFunnelStatus -TailscalePath $TailscalePath
     Assert-FunnelPortAvailable
     Write-Log "確認 Tailscale 連線：" Cyan
@@ -160,6 +174,7 @@ try {
     }
 
     Start-LocalService
+    Assert-FunnelTargetIsFlowfolio
     Close-PreviousFunnel
     if (-not $Recovery) {
         Remove-Item -LiteralPath $StopFile -Force -ErrorAction SilentlyContinue
@@ -169,6 +184,7 @@ try {
     $state = [ordered]@{
         FunnelPort = $FunnelPort
         LocalPort = $EffectivePort
+        LocalPorts = @(@($EffectivePort) + $previousPorts | Select-Object -Unique)
         StartedAt = (Get-Date -Format o)
         PublicUrl = [string]$previousState.PublicUrl
     }
@@ -187,6 +203,7 @@ try {
         throw "Tailscale 沒有建立 port $FunnelPort 的公開入口。"
     }
     $state.PublicUrl = $publicUrl
+    $state.LocalPorts = @($EffectivePort)
     $state | ConvertTo-Json | Set-Content -LiteralPath $FunnelStateFile -Encoding UTF8
     Write-Log "Flowfolio 公開網址：$publicUrl" Green
     if ([string]::IsNullOrWhiteSpace($FlowfolioSettings.WebhookUrl)) {

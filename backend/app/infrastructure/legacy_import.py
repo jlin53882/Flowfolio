@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from collections import Counter
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -130,6 +131,12 @@ def run_legacy_import(
     report = _report_template(source, source_hash, dry_run)
     if payload["missing_categories"]:
         report["warnings"].append(f"來源缺少欄位：{', '.join(payload['missing_categories'])}")
+    # 以內容判斷匯入過沒有：修正來源檔案後重跑，只會補上沒成功的。
+    # 記次數是因為同一份來源裡可能真的有兩筆一模一樣的紀錄。
+    done = select(LegacyImportItem.category, LegacyImportItem.content_sha256).where(
+        LegacyImportItem.status == "imported"
+    )
+    imported = Counter((category, digest) for category, digest in db.execute(done))
     for category in LEGACY_CATEGORIES:
         items = payload[category]
         category_report = {
@@ -146,16 +153,8 @@ def run_legacy_import(
                 report["errors"].append(f"{category}[{index}]：資料列不是物件")
                 continue
             stable_hash = content_hash(raw)
-            existing = db.scalar(
-                select(LegacyImportItem).where(
-                    LegacyImportItem.source_sha256 == source_hash,
-                    LegacyImportItem.category == category,
-                    LegacyImportItem.source_index == index,
-                    LegacyImportItem.content_sha256 == stable_hash,
-                    LegacyImportItem.status == "imported",
-                )
-            )
-            if existing:
+            if imported[category, stable_hash]:
+                imported[category, stable_hash] -= 1
                 category_report["skipped"] += 1
                 continue
             copied: list[Path] = []

@@ -13,6 +13,7 @@ $ReportDirectory = Join-Path $Root "reports"
 $LogFile = Join-Path $ReportDirectory "health-monitor.log"
 $FunnelStateFile = Join-Path $ReportDirectory "flowfolio-funnel-state.json"
 $StartScript = Join-Path $PSScriptRoot "start-public-funnel.ps1"
+$StopScript = Join-Path $PSScriptRoot "stop-public-funnel.ps1"
 $LocalHealthUrl = $FlowfolioSettings.LocalHealthUrl
 $StopFile = Join-Path $ReportDirectory "flowfolio-public-stopped.txt"
 $MutexName = "Local\Flowfolio-Health-Monitor-$($FlowfolioSettings.Port)"
@@ -68,7 +69,12 @@ function Test-AllHealth {
 function Invoke-Recovery {
     Write-Log "健康檢查失敗，執行啟動腳本進行自動復原。" Yellow
     $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $StartScript, "-Recovery")
-    if (Get-FlowfolioStopMode -Path $StopFile) {
+    $mode = Get-FlowfolioStopMode -Path $StopFile
+    if ($mode -eq "maintenance") {
+        Write-Log "使用者剛進入維護模式，不啟動任何服務。" Yellow
+        return $true
+    }
+    if ($mode) {
         $arguments += "-LocalOnly"
     }
     Invoke-FlowfolioNative -FilePath "powershell.exe" -Arguments $arguments |
@@ -76,6 +82,10 @@ function Invoke-Recovery {
 
     # 以實際檢查結果為準；公開入口剛設定好時可能要等幾秒。
     foreach ($attempt in 1..3) {
+        if ((Get-FlowfolioStopMode -Path $StopFile) -eq "maintenance") {
+            Write-Log "使用者在復原期間進入維護模式，停止復原。" Yellow
+            return $true
+        }
         if (Test-AllHealth) {
             Write-Log "自動復原完成。" Green
             return $true
@@ -94,6 +104,17 @@ if (-not $monitorMutex.WaitOne(0)) {
 
 try {
     Write-Log "===== Flowfolio 健康監控開始 =====" Cyan
+
+    # 上次要求停止時沒能確認公開入口已關閉（例如 Tailscale 當時查不到）：網站可能還開著，再關一次。
+    if ((Get-FlowfolioStopMode -Path $StopFile) -and -not (Test-FlowfolioStopConfirmed -Path $StopFile)) {
+        Write-Log "先前要求停止公開，但沒有確認成功；再試一次。" Yellow
+        Invoke-FlowfolioNative -FilePath "powershell.exe" -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $StopScript, "-Retry") |
+            ForEach-Object { $_ | Add-Content -LiteralPath $LogFile -Encoding UTF8 }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Log "仍然無法確認公開入口已關閉，網站可能還是公開的；請執行 tailscale funnel status 確認。" Red
+            $ExitCode = 1
+        }
+    }
 
     if ((Get-FlowfolioStopMode -Path $StopFile) -eq "maintenance") {
         Write-Log "維護模式中，不檢查也不啟動任何服務。" Yellow

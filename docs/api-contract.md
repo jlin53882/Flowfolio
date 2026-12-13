@@ -15,7 +15,7 @@
 
 ## 分頁
 
-`works`、`todos`、`goals`、`portfolio` 的列表可帶 `limit`（1–10000）與 `offset`，回傳 `{items, total}`；`works` 另附整個篩選範圍的 `income` 與 `work_minutes`。不帶 `limit` 時回傳完整陣列。
+`works`、`todos`、`goals`、`portfolio` 的列表可帶 `limit`（1–1000000）與 `offset`，回傳 `{items, total}`；`works` 另附整個篩選範圍的 `income` 與 `work_minutes`。不帶 `limit` 時回傳完整陣列。
 
 ## 主要端點
 
@@ -41,8 +41,8 @@
 | POST | `/api/v1/portfolio/{id}/media` | JPG、PNG、WebP 多檔上傳（邊長上限 8000px）；任一張不合格整批還原，圖片依送達順序接在後面。同一件作品裡內容完全相同的圖片只存一份。回傳 `{id, added, skipped}`：只有這次新增的圖片與略過張數，不含整件作品 |
 | GET | `/api/v1/media/{id}` | 以 media ID 讀取圖片；`?variant=thumb`、`card`、`view` 回傳 WebP 縮圖，省略時回傳原圖 |
 | GET/POST | `/api/v1/gallery/albums` | 照片庫相簿列表（含 `photo_count` 與最新最多 6 張 `covers`）與新增；名稱不可重複（409 `album_exists`） |
-| PATCH/DELETE | `/api/v1/gallery/albums/{id}` | 相簿改名與刪除；刪除會一併移除相簿內所有照片與縮圖。刪除可帶 `?expected_count=張數`，和現況不同時回 409 `album_changed` 且不刪除 |
-| GET | `/api/v1/gallery/albums/{id}/photos` | 相簿照片，依拍攝日期新到舊；`limit`（預設 60、最多 500）與 `offset`，回傳 `{items, total}` |
+| PATCH/DELETE | `/api/v1/gallery/albums/{id}` | 相簿改名與刪除；刪除會一併移除相簿內所有照片與縮圖。刪除可帶 `?expected_version=`（照片列表回傳的 `version`），和現況不同時回 409 `album_changed` 且不刪除 |
+| GET | `/api/v1/gallery/albums/{id}/photos` | 相簿照片，依拍攝日期新到舊；`limit`（預設 60、最多 500）與 `offset`，回傳 `{items, total, version}`；照片有增減時 `version` 就會不同 |
 | POST | `/api/v1/gallery/albums/{id}/photos` | JPG、PNG、WebP 多檔上傳（一次最多 50 張，單張邊長上限 8000px、檔案上限 512 MB）；任一張失敗整批還原。拍攝日期讀 EXIF，沒有則用上傳當天。同一相簿裡內容完全相同的檔案只存一份。回傳 `{added, skipped, album}` |
 | POST | `/api/v1/gallery/photos/delete` | 依 `{ids}`（1–500 個）刪除照片與縮圖，回傳 `{deleted}`；不存在的 ID 會略過 |
 | GET | `/api/v1/gallery/album-names` | 相簿名稱的 JSON 字串陣列，給 iOS 捷徑挑選相簿；做法見 [ios-shortcut-google-photos.md](ios-shortcut-google-photos.md) |

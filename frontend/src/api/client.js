@@ -31,6 +31,8 @@ export async function api(path, options = {}) {
 }
 
 const STALL_TIMEOUT = 60000;
+// 送完後等伺服器回應的上限；正常是幾秒，同時很多人上傳時要排隊。重送也不會存成兩張。
+const RESPONSE_TIMEOUT = 300000;
 
 /**
  * 上傳表單資料並回報傳送比例（0～1）。fetch 沒有上傳進度事件，所以用 XMLHttpRequest。
@@ -40,13 +42,13 @@ export function upload(path, body, onProgress) {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open("POST", path);
-    // 傳送途中太久沒有任何進展（例如換了網路），當成連線中斷，由呼叫端重試；送完後伺服器處理多久都等。
+    // 傳送途中太久沒有任何進展（例如換了網路），當成連線中斷，由呼叫端重試。
     let stalled;
-    const watch = () => { clearTimeout(stalled); stalled = setTimeout(() => request.abort(), STALL_TIMEOUT); };
-    request.upload.addEventListener("loadstart", watch);
+    const watch = (timeout = STALL_TIMEOUT) => { clearTimeout(stalled); stalled = setTimeout(() => request.abort(), timeout); };
+    request.upload.addEventListener("loadstart", () => watch());
     request.upload.addEventListener("progress", (event) => { watch(); if (event.lengthComputable) onProgress(event.loaded / event.total); });
-    request.upload.addEventListener("loadend", () => clearTimeout(stalled));
-    request.upload.addEventListener("load", () => onProgress(1));
+    request.upload.addEventListener("load", () => { watch(RESPONSE_TIMEOUT); onProgress(1); });
+    request.addEventListener("loadend", () => clearTimeout(stalled));
     request.addEventListener("load", () => {
       let payload = null;
       try { payload = JSON.parse(request.responseText); } catch { /* 非 JSON 回應，依狀態碼處理 */ }

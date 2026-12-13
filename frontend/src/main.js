@@ -202,8 +202,9 @@ function renderList(host, key, entry, create, footer = host) {
     busy = true;
     observer.disconnect();
     try {
-      const { added, remaining } = await loadMore(key);
-      if (!more.isConnected) return;
+      const loaded = await loadMore(key, () => more.isConnected);
+      if (!loaded) return;
+      const { added, remaining } = loaded;
       host.append(...added.map(create));
       update(added.length ? remaining : 0);
     } catch (error) {
@@ -270,8 +271,13 @@ function toast(message, type = "success") {
   const item = el("div", { className: `toast ${type}`, text: message });
   area.append(item);
   // 重新放到最上層，開著全螢幕檢視器或對話框時才看得到。
-  if (area.matches(":popover-open")) area.hidePopover();
-  area.showPopover();
+  if (area.showPopover) {
+    if (area.matches(":popover-open")) area.hidePopover();
+    area.showPopover();
+  } else {
+    // 較舊的瀏覽器沒有這個功能：改放進開著的對話框裡。
+    (document.querySelector("dialog[open]") || document.body).append(area);
+  }
   window.setTimeout(() => item.remove(), 3600);
 }
 

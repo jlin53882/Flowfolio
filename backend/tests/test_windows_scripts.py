@@ -28,6 +28,8 @@ with (here / "calls.txt").open("a") as calls:
     calls.write(" ".join(args) + "\\n")
 if (here / "broken").exists():
     sys.exit("tailscaled is not running")
+if (here / "readonly").exists() and args[:1] == ["funnel"] and args[1] != "status":
+    sys.exit("cannot change the configuration")
 config = json.loads(store.read_text())
 print("a harmless warning", file=sys.stderr)
 if args[:1] == ["ip"]:
@@ -104,7 +106,7 @@ def project(tmp_path):
     class Health(BaseHTTPRequestHandler):
         def do_GET(self):
             body = json.dumps({"status": "ok", "service": self.server.service}).encode()
-            self.send_response(200)
+            self.send_response(self.server.status)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(body)
@@ -113,7 +115,7 @@ def project(tmp_path):
             pass
 
     server = HTTPServer(("127.0.0.1", 0), Health)
-    server.service = "flowfolio"
+    server.service, server.status = "flowfolio", 200
     threading.Thread(target=server.serve_forever, daemon=True).start()
     made = Project(tmp_path, server.server_port)
     made.server = server
@@ -184,6 +186,66 @@ def test_unknown_tailscale_status_is_a_failure(project):
         assert project.run(script).returncode == 1
     # 停止沒有成功，但「不要公開」的要求已經記下。
     assert (project.reports / "flowfolio-public-stopped.txt").is_file()
+
+
+def test_monitor_retries_an_unconfirmed_stop(project):
+    """要求停止時 Tailscale 剛好查不到：之後恢復了，監控要把入口關掉，不能回報健康。"""
+    assert project.run("start-public-funnel.ps1").returncode == 0
+    (project.bin / "broken").touch()
+    assert project.run("stop-public-funnel.ps1").returncode == 1
+    assert project.run("monitor-flowfolio-health.ps1", "-Once").returncode == 1
+    assert project.public() == {"localhost:8443": project.port}
+    (project.bin / "broken").unlink()
+    assert project.run("monitor-flowfolio-health.ps1", "-Once").returncode == 0
+    assert project.public() == {}
+
+
+def test_stop_without_state_leaves_another_program_alone(project):
+    project.funnel({"localhost:8443": entry(project.port)})
+    project.server.service = "something-else"
+    assert project.run("stop-public-funnel.ps1").returncode == 1
+    assert project.public() == {"localhost:8443": project.port}
+    # Flowfolio 自己只是資料庫壞了（503）時，仍然要能停止公開。
+    project.server.service, project.server.status = "flowfolio", 503
+    assert project.run("stop-public-funnel.ps1").returncode == 0
+    assert project.public() == {}
+
+
+def test_shared_old_entry_is_not_forgotten(project):
+    """舊入口還有別的服務的路徑：不能關掉它，也不能就這樣忘記舊網址還開著。"""
+    shared = entry(project.port)
+    shared["Handlers"].update(entry(9, "/other")["Handlers"])
+    project.funnel({"localhost:8443": shared})
+    project.state(8443, project.port)
+    project.configure(10000)
+    for script in ("start-public-funnel.ps1", "stop-public-funnel.ps1"):
+        assert project.run(script).returncode == 1
+        assert project.public() == {"localhost:8443": project.port}
+    state = json.loads((project.reports / "flowfolio-funnel-state.json").read_text("utf-8-sig"))
+    assert state["FunnelPort"] == 8443
+
+
+def test_stop_works_after_a_failed_local_port_change(project):
+    old = 9
+    project.funnel({"localhost:8443": entry(old)})
+    project.state(8443, old)
+    (project.bin / "readonly").touch()
+    assert project.run("start-public-funnel.ps1").returncode == 1
+    (project.bin / "readonly").unlink()
+    assert project.public() == {"localhost:8443": old}
+    assert project.run("stop-public-funnel.ps1").returncode == 0
+    assert project.public() == {}
+
+
+def test_recovery_starts_nothing_in_maintenance_mode(project):
+    """監控檢查完、還沒啟動服務時使用者進入維護模式。"""
+    assert project.run("stop-public-funnel.ps1", "-Maintenance").returncode == 0
+    project.server.shutdown()
+    project.server.server_close()
+    result = project.run("start-public-funnel.ps1", "-Recovery", "-LocalOnly")
+    assert result.returncode == 1
+    log = (project.reports / "public-funnel.log").read_text("utf-8-sig")
+    assert "維護模式中" in log and "正在背景啟動" not in log
 
 
 def test_another_program_on_the_port_is_never_published(project):

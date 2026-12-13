@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import date as DateType
 from decimal import Decimal
 from typing import Annotated
@@ -12,13 +13,8 @@ MAX_HOURS = 10_000
 
 
 def _check_time(value: str | None) -> str | None:
-    if value:
-        parts = value.split(":")
-        if len(parts) != 2 or not all(part.isascii() and part.isdigit() for part in parts):
-            raise ValueError("時間格式必須是 HH:MM")
-        hour, minute = map(int, parts)
-        if not 0 <= hour <= 23 or not 0 <= minute <= 59:
-            raise ValueError("時間格式必須是 HH:MM")
+    if value and not re.fullmatch(r"([01]?[0-9]|2[0-3]):[0-5]?[0-9]", value):
+        raise ValueError("時間格式必須是 HH:MM")
     return value
 
 

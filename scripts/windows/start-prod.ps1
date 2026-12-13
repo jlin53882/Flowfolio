@@ -16,6 +16,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "資料庫更新失敗，服務沒有啟動。"
 }
 Write-Host "Flowfolio $($FlowfolioSettings.Environment) 正式服務將啟動於 http://$($FlowfolioSettings.LocalHost):$($FlowfolioSettings.Port)" -ForegroundColor Green
+Write-Host "資料目錄：$($FlowfolioSettings.DataDir)" -ForegroundColor Green
 "===== Flowfolio 正式服務啟動 $(Get-Date -Format o) =====" | Tee-Object -FilePath $ServerLog -Append
 $ServerArguments = @("run", "uvicorn", "app.main:app", "--app-dir", "backend", "--host", $FlowfolioSettings.Host, "--port", $FlowfolioSettings.Port, "--workers", "1", "--log-level", "info", "--access-log")
 Invoke-FlowfolioNative -FilePath "uv" -Arguments $ServerArguments -LogFile $ServerLog

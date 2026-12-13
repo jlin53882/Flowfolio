@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.errors import DomainError
 from ..db.session import get_db, get_engine
-from ..infrastructure.backup import backups_today, create_backup
+from ..infrastructure.backup import create_backup
 from ..infrastructure.exports import quote_csv_bytes, quote_pdf_bytes, safe_filename
 from ..schemas import (
     GoalCreate,
@@ -76,7 +76,7 @@ from ..services import (
 from .image_response import image_response
 
 router = APIRouter(prefix="/api/v1")
-PAGE_LIMIT = Query(default=None, ge=1, le=10000)
+PAGE_LIMIT = Query(default=None, ge=1, le=1_000_000)
 PAGE_OFFSET = Query(default=0, ge=0, le=1_000_000_000)
 WEB_BACKUPS_PER_DAY = 5
 
@@ -346,10 +346,8 @@ def export_all_data():
 @router.post("/maintenance/backup")
 def backup_data():
     settings = get_settings()
-    # 任何訪客都能按：限制每天次數，不會塞滿硬碟，也不會擠掉前幾天的備份。
-    if backups_today(settings) >= WEB_BACKUPS_PER_DAY:
-        raise DomainError(f"今天已經備份 {WEB_BACKUPS_PER_DAY} 次，請明天再試", 429, "backup_limit")
-    result = create_backup(settings)
+    # 任何訪客都能按：限制每天次數，不會塞滿硬碟。
+    result = create_backup(settings, daily_limit=WEB_BACKUPS_PER_DAY)
     missing = len(result["missing_files"])
     return {
         "archive_name": result["archive_name"],

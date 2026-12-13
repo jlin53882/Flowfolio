@@ -19,28 +19,16 @@ function pagePath(key, offset, limit) {
 }
 
 // 工作紀錄要算分組合計、待辦和目標要在畫面端搜尋與分出已完成，一次讀完；作品集分頁載入。
-const MAX_PAGE = 10000;
+// 分好幾頁讀時，中途有人增刪會漏掉或重複，所以上限直接用伺服器允許的最大值。
+const ALL_ROWS = 1000000;
 const readsAll = (key) => /^\/api\/v1\/(works|todos|goals)/.test(key);
-const pageSize = (key) => (readsAll(key) ? MAX_PAGE : PAGE_SIZE);
+const pageSize = (key) => (readsAll(key) ? ALL_ROWS : PAGE_SIZE);
 
 const loadedCount = (key) => cache.get(key)?.items?.length ?? 0;
 
 function view(key) {
   const data = cache.get(key);
   return data === undefined ? undefined : pending.reduce((result, change) => change(key, result), data);
-}
-
-async function read(key, limit) {
-  if (!LIST_PATH.test(key)) return api(key);
-  const data = await api(pagePath(key, 0, Math.min(limit, MAX_PAGE)));
-  // 超過一次能讀的上限時接著讀完，合計與搜尋才不會漏掉後面的紀錄。
-  const wanted = readsAll(key) ? Infinity : limit;
-  while (data.items.length < Math.min(data.total, wanted)) {
-    const page = await api(pagePath(key, data.items.length, MAX_PAGE));
-    if (!page.items.length) break;
-    data.items.push(...page.items);
-  }
-  return data;
 }
 
 /** 向伺服器讀最新內容並寫入快取；清單會一次讀回目前已載入的筆數。 */
@@ -52,7 +40,7 @@ async function refresh(key) {
       const limit = Math.max(pageSize(key), loadedCount(key));
       const started = generation;
       const order = (requests += 1);
-      const data = await read(key, limit);
+      const data = await api(isList ? pagePath(key, 0, limit) : key);
       // 讀取期間有寫入完成時，這份回應可能是舊的，重讀。
       if (started !== generation) continue;
       // 讀取期間又載入了更多頁時，重讀一次，避免快取比畫面短。
@@ -99,9 +87,16 @@ export async function prefetch(keys) {
   }
 }
 
-/** 接著讀下一頁，併入快取；回傳新增的項目與尚未載入的筆數。 */
-export async function loadMore(key) {
-  const page = await api(pagePath(key, loadedCount(key), PAGE_SIZE));
+/** 接著讀下一頁，併入快取；回傳新增的項目與尚未載入的筆數。畫面已經換掉（isLive 為 false）時不動快取，回傳 null。 */
+export async function loadMore(key, isLive) {
+  let page;
+  for (;;) {
+    const before = [generation, written.get(key)].join();
+    page = await api(pagePath(key, loadedCount(key), PAGE_SIZE));
+    if (!isLive()) return null;
+    // 讀取期間快取換成更新的內容時，這一頁可能是舊的，重讀。
+    if (before === [generation, written.get(key)].join()) break;
+  }
   const entry = cache.get(key);
   const known = new Set(entry.items.map((item) => item.id));
   const added = page.items.filter((item) => !known.has(item.id));

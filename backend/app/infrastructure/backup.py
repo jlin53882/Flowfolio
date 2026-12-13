@@ -21,7 +21,7 @@ from .files import media_lock
 from .storage import ensure_free_space
 
 # 檔名時間是本機時間，含微秒；只有這種檔名會被自動清理，舊格式或手動放進來的檔案不動。
-BACKUP_NAME = re.compile(r"flowfolio-backup-(\d{8})-(\d{6})-(\d{6})\.zip")
+BACKUP_NAME = re.compile(r"flowfolio-backup-(\d{8})-(\d{6})-(\d{6})(-incomplete)?\.zip")
 CHUNK = 1024 * 1024
 
 
@@ -46,22 +46,35 @@ def backups_today(settings: Settings) -> int:
     return len(_backups(settings.backup_dir).get(date.today(), []))
 
 
-def _prune(directory: Path, keep_days: int) -> None:
-    """今天的全留；之前每天只留最後一份，最多留 keep_days 天。
+def _is_complete(path: Path) -> bool:
+    return not path.stem.endswith("-incomplete")
+
+
+def _prune(directory: Path, keep_days: int, newest: Path | None = None) -> None:
+    """今天的全留；之前每天留一份（完整的優先），最多留 keep_days 天。
 
     以天為單位保留，所以一天內備份再多次，也不會擠掉前幾天的備份。
+    最後一份完整備份和剛做好的這一份（newest）不論日期都不刪。
     """
-    earlier = [paths for day, paths in _backups(directory).items() if day != date.today()]
-    for index, paths in enumerate(earlier):
-        for path in paths if index >= keep_days - 1 else paths[1:]:
+    days = _backups(directory)
+    everything = [path for paths in days.values() for path in paths]
+    keep = {newest, next(filter(_is_complete, everything), None)}
+    earlier = [paths for day, paths in days.items() if day != date.today()]
+    for paths in earlier[: keep_days - 1]:
+        keep.add(next(filter(_is_complete, paths), paths[0]))
+    for path in (path for paths in earlier for path in paths):
+        if path not in keep:
             path.unlink(missing_ok=True)
 
 
 def _media_rows(database: sqlite3.Connection) -> list[tuple[str, int]]:
-    return database.execute(
-        "SELECT storage_key, size_bytes FROM portfolio_media"
-        " UNION ALL SELECT storage_key, size_bytes FROM photos"
-    ).fetchall()
+    # 升級前要先備份，所以舊版資料庫（還沒有照片庫）也要能備份。
+    tables = {row[0] for row in database.execute("SELECT name FROM sqlite_master")}
+    rows = []
+    for table in ("portfolio_media", "photos"):
+        if table in tables:
+            rows += database.execute(f"SELECT storage_key, size_bytes FROM {table}").fetchall()
+    return rows
 
 
 def _add_file(archive: zipfile.ZipFile, source: BinaryIO, path: Path, name: str) -> dict:
@@ -80,7 +93,7 @@ def _add_file(archive: zipfile.ZipFile, source: BinaryIO, path: Path, name: str)
     return {"path": name, "sha256": digest.hexdigest(), "size": size}
 
 
-def create_backup(settings: Settings) -> dict[str, object]:
+def create_backup(settings: Settings, daily_limit: int | None = None) -> dict[str, object]:
     """建立備份；同時只能有一個，期間不會刪除圖片檔，所以照片和資料庫對得起來。"""
     if not settings.database_path.is_file():
         raise FileNotFoundError("資料庫尚未建立，無法備份")
@@ -88,6 +101,9 @@ def create_backup(settings: Settings) -> dict[str, object]:
     with media_lock(settings, wait_seconds=5) as acquired:
         if not acquired:
             raise DomainError("已經有備份正在進行，請稍後再試", 409, "backup_running")
+        # 拿到鎖之後才數，同時按下的人不會一起通過。
+        if daily_limit is not None and backups_today(settings) >= daily_limit:
+            raise DomainError(f"今天已經備份 {daily_limit} 次，請明天再試", 429, "backup_limit")
         return _create_backup(settings)
 
 
@@ -96,9 +112,11 @@ def _create_backup(settings: Settings) -> dict[str, object]:
     # 上次備份中途當機留下的半成品；拿到鎖代表沒有別的備份在寫。
     for leftover in settings.backup_dir.glob(".flowfolio-backup-*.tmp"):
         leftover.unlink(missing_ok=True)
+    # 先清過期的再檢查空間，否則空間不足時永遠輪不到清理。
+    _prune(settings.backup_dir, settings.backup_keep_days)
     now = datetime.now().astimezone()
-    archive_name = f"flowfolio-backup-{now:%Y%m%d-%H%M%S-%f}.zip"
-    temporary = settings.backup_dir / f".{archive_name}.{uuid.uuid4().hex}.tmp"
+    name = f"flowfolio-backup-{now:%Y%m%d-%H%M%S-%f}"
+    temporary = settings.backup_dir / f".{name}.{uuid.uuid4().hex}.tmp"
     missing: list[str] = []
     try:
         with tempfile.TemporaryDirectory(prefix="flowfolio-backup-") as temp_dir:
@@ -137,12 +155,14 @@ def _create_backup(settings: Settings) -> dict[str, object]:
                 archive.writestr(
                     "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2)
                 )
-        temporary.replace(settings.backup_dir / archive_name)
+        # 缺照片的備份從檔名就看得出來，清理時也不會取代完整的那一份。
+        archive_path = settings.backup_dir / f"{name}{'-incomplete' if missing else ''}.zip"
+        temporary.replace(archive_path)
     finally:
         temporary.unlink(missing_ok=True)
-    _prune(settings.backup_dir, settings.backup_keep_days)
-    copy_error = _copy_elsewhere(settings, settings.backup_dir / archive_name)
-    return {**manifest, "archive_name": archive_name, "copy_error": copy_error}
+    _prune(settings.backup_dir, settings.backup_keep_days, archive_path)
+    copy_error = _copy_elsewhere(settings, archive_path)
+    return {**manifest, "archive_name": archive_path.name, "copy_error": copy_error}
 
 
 def _copy_elsewhere(settings: Settings, archive: Path) -> str:
@@ -153,6 +173,7 @@ def _copy_elsewhere(settings: Settings, archive: Path) -> str:
     temporary = directory / f".{archive.name}.tmp"
     try:
         directory.mkdir(parents=True, exist_ok=True)
+        _prune(directory, settings.backup_keep_days)
         ensure_free_space(directory, archive.stat().st_size)
         try:
             shutil.copyfile(archive, temporary)
@@ -161,7 +182,7 @@ def _copy_elsewhere(settings: Settings, archive: Path) -> str:
             temporary.replace(directory / archive.name)
         finally:
             temporary.unlink(missing_ok=True)
-        _prune(directory, settings.backup_keep_days)
+        _prune(directory, settings.backup_keep_days, directory / archive.name)
     except DomainError as exc:
         return exc.message
     except OSError as exc:

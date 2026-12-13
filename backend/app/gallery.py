@@ -57,6 +57,14 @@ def count_photos(db: Session, album_id: str) -> int:
     return db.scalar(select(func.count(Photo.id)).where(Photo.album_id == album_id)) or 0
 
 
+def album_version(db: Session, album_id: str) -> str:
+    """相簿內容有增減就會不同：少了照片張數會變，換成別張則最新的建立時間會變。"""
+    count, newest = db.execute(
+        select(func.count(Photo.id), func.max(Photo.created_at)).where(Photo.album_id == album_id)
+    ).one()
+    return f"{count}-{newest.isoformat() if newest else ''}"
+
+
 def album_to_dict(db: Session, album: PhotoAlbum) -> dict[str, Any]:
     count = count_photos(db, album.id)
     covers = db.scalars(
@@ -113,17 +121,17 @@ def rename_album(db: Session, album_id: str, name: str) -> dict[str, Any]:
 
 
 def delete_album(
-    db: Session, settings: Settings, album_id: str, expected_count: int | None = None
+    db: Session, settings: Settings, album_id: str, expected_version: str | None = None
 ) -> None:
-    """刪除相簿與全部照片；expected_count 是使用者確認過的張數，和現況不同就不刪。"""
+    """刪除相簿與全部照片；expected_version 是使用者看過的內容版本，和現況不同就不刪。"""
     with _write_lock:
         album = get_album(db, album_id)
         rows = db.execute(
             select(Photo.id, Photo.storage_key).where(Photo.album_id == album_id)
         ).all()
-        if expected_count is not None and expected_count != len(rows):
+        if expected_version is not None and expected_version != album_version(db, album_id):
             raise DomainError(
-                f"相簿現在有 {len(rows)} 張照片，和剛才看到的不同，請重新確認",
+                f"相簿內容剛才有變動，現在有 {len(rows)} 張照片，請重新確認",
                 409,
                 "album_changed",
             )
@@ -139,6 +147,7 @@ def page_photos(db: Session, album_id: str, limit: int, offset: int) -> dict[str
     return {
         "items": [photo_to_dict(photo) for photo in db.scalars(query.offset(offset)).all()],
         "total": count_photos(db, album_id),
+        "version": album_version(db, album_id),
     }
 
 

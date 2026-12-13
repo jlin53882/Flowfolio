@@ -218,28 +218,56 @@ function Test-FlowfolioHealth {
     }
 }
 
-# 入口只有一個根路徑，而且正好轉送到本機的指定 port，才算是 Flowfolio 的。
+# port 上有程式在回應，但不是 Flowfolio。沒有程式或沒有回應時回傳 $false。
+function Test-FlowfolioPortIsForeign {
+    param(
+        [Parameter(Mandatory = $true)]
+        [int]$LocalPort
+    )
+
+    try {
+        $body = Invoke-RestMethod -Uri "http://127.0.0.1:$LocalPort/health" -TimeoutSec 5
+        return ($body.service -ne "flowfolio")
+    } catch {
+        $response = $_.Exception.Response
+        if (-not $response) {
+            return $false
+        }
+        # Flowfolio 讀不到資料庫時回 503，內容仍然有 service。
+        $reader = New-Object IO.StreamReader($response.GetResponseStream())
+        try {
+            return ($reader.ReadToEnd() -notmatch '"service"\s*:\s*"flowfolio"')
+        } finally {
+            $reader.Dispose()
+        }
+    }
+}
+
+# 入口的根路徑轉送到本機的指定 port。預設還要求沒有其他路徑：共用的入口不能由 Flowfolio 整個關掉。
 function Test-FlowfolioFunnelTarget {
     param(
         [Parameter(Mandatory = $true)]
         $Endpoint,
 
         [Parameter(Mandatory = $true)]
-        [int]$LocalPort
+        [int[]]$LocalPort,
+
+        [switch]$AllowOtherPaths
     )
 
     if (-not $Endpoint.Value.Handlers) {
         return $false
     }
     $handlers = @($Endpoint.Value.Handlers.PSObject.Properties)
-    if ($handlers.Count -ne 1 -or $handlers[0].Name -ne "/") {
+    $root = $handlers | Where-Object { $_.Name -eq "/" }
+    if (-not $root -or ($handlers.Count -ne 1 -and -not $AllowOtherPaths)) {
         return $false
     }
     $target = $null
-    if (-not [Uri]::TryCreate([string]$handlers[0].Value.Proxy, [UriKind]::Absolute, [ref]$target)) {
+    if (-not [Uri]::TryCreate([string]$root.Value.Proxy, [UriKind]::Absolute, [ref]$target)) {
         return $false
     }
-    return ($target.Port -eq $LocalPort -and $target.Host -in @("127.0.0.1", "localhost") -and $target.AbsolutePath -eq "/")
+    return ($LocalPort -contains $target.Port -and $target.Host -in @("127.0.0.1", "localhost") -and $target.AbsolutePath -eq "/")
 }
 
 function Stop-FlowfolioFunnelPort {
@@ -276,6 +304,23 @@ function Get-FlowfolioFunnelState {
     throw "Flowfolio Funnel 狀態檔無法讀取，為避免影響其他服務，停止操作：$Path"
 }
 
+# 入口可能轉送到的本機 port：平常只有一個；改 port 途中失敗時，舊的還沒確認換掉，所以都要認得。
+function Get-FlowfolioStatePorts {
+    param($State)
+
+    return @(@($State.LocalPort) + @($State.LocalPorts) | Where-Object { $_ } | ForEach-Object { [int]$_ } | Select-Object -Unique)
+}
+
+# 要求停止後，是否已經向 Tailscale 確認入口真的關掉。
+function Test-FlowfolioStopConfirmed {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+
+    return (@(Get-Content -LiteralPath $Path) -notcontains "unconfirmed")
+}
+
 # 使用者要求停止公開的記號：public-off 只停公開，maintenance 連本機服務也不要自動啟動。
 function Get-FlowfolioStopMode {
     param(
@@ -286,7 +331,7 @@ function Get-FlowfolioStopMode {
     if (-not (Test-Path -LiteralPath $Path)) {
         return ""
     }
-    if (([string](Get-Content -LiteralPath $Path -Raw)).Trim() -eq "maintenance") {
+    if (@(Get-Content -LiteralPath $Path)[0] -eq "maintenance") {
         return "maintenance"
     }
     return "public-off"

@@ -30,7 +30,9 @@ flowchart LR
 
 ## 保留與另存
 
-- 當天的備份全留；之前每天留最後一份，連同今天共 14 天（`FLOWFOLIO_BACKUP_KEEP_DAYS`）。以天為單位，所以一天內備份再多次也不會擠掉前幾天的。
+- 當天的備份全留；之前每天留一份，連同今天共 14 天（`FLOWFOLIO_BACKUP_KEEP_DAYS`）。以天為單位，所以一天內備份再多次也不會擠掉前幾天的。
+- 缺照片的備份檔名結尾是 `-incomplete.zip`。同一天有完整的就留完整的；最後一份完整備份不論多舊都不會自動刪除。
+- 每次備份前也會先清一次過期的，空間不足時才有機會恢復。
 - 只清理新檔名格式（`flowfolio-backup-年月日-時分秒-微秒.zip`）的檔案。舊格式（檔名含 `T` 與 `Z`）和自己放進去的檔案永遠不會自動刪除，需要時請手動整理。
 - 原圖不壓縮，每份備份大約等於全部照片的大小，14 天就是約 14 倍，請確認磁碟放得下。
 - 備份預設和資料在同一顆磁碟，磁碟壞掉會一起消失。在 `.env` 設定 `FLOWFOLIO_BACKUP_COPY_DIR` 可自動另存一份到別的磁碟或雲端同步資料夾，並套用相同的保留天數。
@@ -40,14 +42,18 @@ flowchart LR
 1. 執行 `.\scripts\windows\stop-public-funnel.ps1 -Maintenance`。這會停止公開，並讓健康監控在維護期間不自動啟動任何服務。
 2. 停止 Flowfolio 服務（關閉執行 `start-prod.ps1` 的視窗，或結束該程序），保留目前的資料目錄不動。
 3. 把 ZIP 解壓縮到一個新的空資料夾，例如 `D:\FlowfolioRestore`。裡面會有 `flowfolio.db`、`media` 與 `manifest.json`。
-4. 核對 SHA-256；下面的指令沒有列出任何檔案就代表全部正確：
+4. 核對內容。三個數字分別是檔案數、內容不符的檔案數、備份當時就遺失的照片數；第一個要大於 0，後兩個都要是 0：
 
    ```powershell
    $restore = "D:\FlowfolioRestore"
-   (Get-Content "$restore\manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json).files | Where-Object { (Get-FileHash -LiteralPath "$restore\$($_.path)" -Algorithm SHA256).Hash -ne $_.sha256 } | Select-Object path
+   $manifest = Get-Content "$restore\manifest.json" -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+   $bad = @($manifest.files | Where-Object { (Get-FileHash -LiteralPath "$restore\$($_.path)" -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash -ne $_.sha256 })
+   $manifest.file_count; $bad.Count; @($manifest.missing_files).Count
    ```
 
-5. 把 `.env` 的 `FLOWFOLIO_DATA_DIR` 改成新資料夾，執行 `.\scripts\windows\start-prod.ps1`，在本機確認紀錄、相簿張數與照片都正確。
+   有照片遺失時，`$manifest.missing_files` 會列出是哪些；可改用較早的完整備份。
+
+5. 把 `.env` 的 `FLOWFOLIO_DATA_DIR` 改成新資料夾，**開一個新的 PowerShell 視窗**執行 `.\scripts\windows\start-prod.ps1`（先前自己設定的環境變數會優先於 `.env`）。確認畫面上的「資料目錄」是新資料夾，再到本機網站確認紀錄、相簿張數與照片都正確。
 6. 確認無誤後執行 `.\scripts\windows\start-public-funnel.ps1` 恢復公開，維護模式同時結束。有問題就把 `FLOWFOLIO_DATA_DIR` 改回原本的資料夾。
 
 不要直接覆蓋原本的資料目錄。

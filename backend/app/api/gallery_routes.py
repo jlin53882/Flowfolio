@@ -74,10 +74,10 @@ def edit_album(album_id: str, payload: AlbumWrite, db: Session = Depends(get_db)
 @router.delete("/albums/{album_id}", status_code=204)
 def remove_album(
     album_id: str,
-    expected_count: int | None = Query(default=None, ge=0),
+    expected_version: str | None = Query(default=None, max_length=100),
     db: Session = Depends(get_db),
 ):
-    delete_album(db, get_settings(), album_id, expected_count)
+    delete_album(db, get_settings(), album_id, expected_version)
     return Response(status_code=204)
 
 

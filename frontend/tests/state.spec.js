@@ -1,4 +1,5 @@
 // 切換頁面、回應順序顛倒、別人同時修改等情況下，畫面與送出的內容仍要正確。
+import { createServer } from "node:http";
 import { expect, test } from "@playwright/test";
 
 const image = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3C/svg%3E";
@@ -29,7 +30,7 @@ async function mockServer(page, rows = {}) {
     if (!url.searchParams.has("limit")) return route.fulfill(body([]));
     const all = resource === "goals" ? [] : rows[resource] || [];
     const offset = Number(url.searchParams.get("offset"));
-    const limit = Math.min(Number(url.searchParams.get("limit")), state.maxPage || Infinity);
+    const limit = Number(url.searchParams.get("limit"));
     return route.fulfill(body({ items: all.slice(offset, offset + limit), total: all.length, income: "0", work_minutes: 0 }));
   });
   await page.route("**/health", (route) => route.fulfill(body({ service: "flowfolio", version: "test" })));
@@ -105,11 +106,38 @@ test("換到別頁後編輯存失敗，回來時還原成編輯同一筆", async
   await expect(page.getByRole("button", { name: "儲存修改" })).toBeVisible();
 });
 
-test("工作紀錄超過一次能讀的上限時，會接著讀完", async ({ page }) => {
-  const state = await mockServer(page, { works: Array.from({ length: 25 }, (_, index) => work(`工作${index}`)) });
-  state.maxPage = 10;
+test("工作紀錄一次讀完，不分頁拼接", async ({ page }) => {
+  await mockServer(page, { works: Array.from({ length: 10001 }, (_, index) => work(`工作${index}`)) });
+  const reads = [];
+  page.on("request", (request) => { if (request.url().includes("/api/v1/works")) reads.push(request.url()); });
   await page.goto("/#/works");
-  await expect(page.locator(".work-summary")).toHaveText(/共 25 筆/);
+  await expect(page.locator(".work-summary")).toHaveText(/共 10,?001 筆/);
+  expect(reads.filter((url) => !url.includes("offset=0"))).toEqual([]);
+});
+
+test("作品集：切走前送出的下一頁晚到，不會把別人刪掉的作品加回來", async ({ page }) => {
+  const item = (index) => ({ id: `w${index}`, date: "2026-11-01", project: `作品${index}`, category: "測試", content: "", media: [] });
+  const rows = { portfolio: Array.from({ length: 60 }, (_, index) => item(index)) };
+  await mockServer(page, rows);
+  let release;
+  await page.route(/\/portfolio\?.*offset=40/, async (route) => {
+    if (release) return route.fallback();
+    await new Promise((resolve) => { release = resolve; });
+    return route.fulfill(body({ items: rows.old.slice(40), total: 60 }));
+  });
+  rows.old = rows.portfolio;
+  await page.goto("/#/portfolio");
+  await page.locator(".load-more").scrollIntoViewIfNeeded();
+  await expect.poll(() => Boolean(release)).toBe(true);
+  await go(page, "#/todos");
+  rows.portfolio = rows.portfolio.slice(0, 45); // 別人刪了後面 15 件
+  await go(page, "#/portfolio");
+  await page.waitForTimeout(200);
+  release();
+  await page.locator(".portfolio-album").last().scrollIntoViewIfNeeded();
+  await expect(page.locator(".portfolio-album")).toHaveCount(45);
+  await page.waitForTimeout(200);
+  await expect(page.getByText("作品50", { exact: true })).toHaveCount(0);
 });
 
 test("較早送出的舊回應晚到，不會蓋掉新資料", async ({ page }) => {
@@ -138,15 +166,17 @@ test("較早送出的舊回應晚到，不會蓋掉新資料", async ({ page }) 
 
 async function mockGallery(page, rows) {
   const state = { photos: rows, deletes: [], albumCalls: 0, photoCalls: 0, onAlbums: null, onPhotos: null };
+  // 內容版本：和後端一樣，照片有增減就會不同。
+  const version = () => state.photos.map((row) => row.id).join();
   const album = () => ({ id: "a1", name: "日常", photo_count: state.photos.length, covers: [] });
   await mockServer(page);
   await page.route("**/api/v1/gallery/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     if (request.method() === "DELETE") {
-      const expected = Number(url.searchParams.get("expected_count"));
+      const expected = url.searchParams.get("expected_version");
       state.deletes.push(expected);
-      if (expected !== state.photos.length) return route.fulfill(body({ error: { code: "album_changed", message: `相簿現在有 ${state.photos.length} 張照片` } }, 409));
+      if (expected !== version()) return route.fulfill(body({ error: { code: "album_changed", message: `相簿現在有 ${state.photos.length} 張照片` } }, 409));
       return route.fulfill({ status: 204 });
     }
     if (request.method() === "POST") {
@@ -161,8 +191,8 @@ async function mockGallery(page, rows) {
     }
     state.photoCalls += 1;
     const offset = Number(url.searchParams.get("offset"));
-    const reply = { items: state.photos.slice(offset, offset + Number(url.searchParams.get("limit"))), total: state.photos.length };
-    await state.onPhotos?.(offset);
+    const reply = { items: state.photos.slice(offset, offset + Number(url.searchParams.get("limit"))), total: state.photos.length, version: version() };
+    if (await state.onPhotos?.(offset, state.photoCalls)) return route.abort();
     return route.fulfill(body(reply));
   });
   await page.goto("/#/gallery");
@@ -170,20 +200,66 @@ async function mockGallery(page, rows) {
 }
 const openAlbum = (page) => page.getByRole("button", { name: /開啟相簿「日常」/ }).click();
 
-test("刪除相簿時張數變了：不刪除，重讀後可再確認", async ({ page }) => {
+test("刪除相簿時內容變了（張數相同也算）：不刪除，重讀後可再確認", async ({ page }) => {
   const state = await mockGallery(page, photos(2));
   await openAlbum(page);
   await expect(page.locator(".gallery-photo")).toHaveCount(2);
-  state.photos = photos(3);
-  const asked = [];
-  page.on("dialog", (dialog) => { asked.push(dialog.message()); dialog.accept(); });
+  state.photos = [photo("別人新傳的"), photo("p1")];
+  page.on("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "刪除相簿" }).click();
-  await expect(toastWith(page, "相簿現在有 3 張照片")).toBeVisible();
-  await expect(page.locator(".gallery-photo")).toHaveCount(3);
+  await expect(toastWith(page, "相簿現在有 2 張照片")).toBeVisible();
+  await expect(page.locator('.gallery-photo[data-id="別人新傳的"]')).toBeVisible();
   await page.getByRole("button", { name: "刪除相簿" }).click();
   await expect(toastWith(page, "相簿已刪除")).toBeVisible();
-  expect(state.deletes).toEqual([2, 3]);
-  expect(asked[1]).toContain("3 張");
+  expect(state.deletes).toEqual(["p0,p1", "別人新傳的,p1"]);
+});
+
+test("選取一整天：還沒載入的照片會先載完", async ({ page }) => {
+  const state = await mockGallery(page, photos(130));
+  let release;
+  state.onPhotos = (offset) => (offset && !release ? new Promise((resolve) => { release = () => resolve(false); }) : null);
+  await openAlbum(page);
+  await page.locator(".gallery-day-check").click();
+  await expect(page.getByText("已選 60 張")).toBeVisible();
+  await expect.poll(() => Boolean(release)).toBe(true);
+  release();
+  await expect(page.getByText("已選 130 張")).toBeVisible();
+  await page.locator(".gallery-day-check").click();
+  await expect(page.getByText("已選 0 張")).toBeVisible();
+});
+
+test("分批刪除中途斷線：說明已刪張數，畫面同步", async ({ page }) => {
+  const state = await mockGallery(page, photos(600));
+  let calls = 0;
+  await page.route("**/photos/delete", (route) => {
+    calls += 1;
+    if (calls > 1) return route.abort();
+    const { ids } = route.request().postDataJSON();
+    state.photos = state.photos.filter((row) => !ids.includes(row.id));
+    return route.fulfill(body({ deleted: 498 })); // 另外 2 張別人先刪了
+  });
+  await openAlbum(page);
+  await page.locator(".gallery-day-check").click();
+  await expect(page.getByText("已選 600 張")).toBeVisible();
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "刪除選取" }).click();
+  await expect(toastWith(page, "已刪除 498 張，其餘還沒確認刪除")).toBeVisible();
+  await expect(page.getByText("已選 100 張")).toBeVisible();
+  await expect(page.locator(".gallery-photo")).toHaveCount(100);
+});
+
+test("第一次讀取較晚失敗，不會蓋掉後來讀到的照片", async ({ page }) => {
+  const state = await mockGallery(page, photos(2));
+  let fail;
+  state.onPhotos = (_, call) => (call === 1 ? new Promise((resolve) => { fail = () => resolve(true); }) : null);
+  await openAlbum(page);
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "⬆ 上傳照片" }).click();
+  await (await chooser).setFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from("a") });
+  await expect(page.locator(".gallery-photo")).toHaveCount(3);
+  fail();
+  await page.waitForTimeout(200);
+  await expect(page.locator(".gallery-photo")).toHaveCount(3);
 });
 
 test("捲動載入時別人刪了照片：不會一直重複讀取，可手動重新整理", async ({ page }) => {
@@ -296,4 +372,52 @@ test("備份缺檔或另存失敗時會提醒", async ({ page }) => {
   await page.goto("/#/settings");
   await page.getByRole("button", { name: "建立完整備份" }).click();
   await expect(page.locator(".toast.error")).toHaveText("備份完成：b.zip，但有 2 張照片的原檔不見了，備份裡沒有，但沒有成功另存到第二個位置");
+});
+
+test("瀏覽器不支援最上層提示時，新增作品仍會上傳圖片", async ({ page }) => {
+  await page.addInitScript(() => {
+    delete HTMLElement.prototype.showPopover;
+    const { matches } = Element.prototype;
+    Element.prototype.matches = function (selector) {
+      if (selector.includes("popover")) throw new SyntaxError(selector);
+      return matches.call(this, selector);
+    };
+  });
+  const item = { id: "w1", date: "2026-11-01", project: "作品", category: "測試", content: "", media: [] };
+  await mockServer(page, { portfolio: [item] });
+  let uploads = 0;
+  await page.route("**/api/v1/portfolio", (route) => (route.request().method() === "POST" ? route.fulfill(body(item, 201)) : route.fallback()));
+  await page.route("**/portfolio/w1/media", (route) => { uploads += 1; return route.fulfill(body({ id: "w1", added: [photo("a")], skipped: 0 }, 201)); });
+  await page.goto("/#/portfolio");
+  await page.getByRole("button", { name: "＋ 新增作品" }).first().click();
+  await page.locator('[name="project"]').fill("作品");
+  await page.locator('[name="files"]').setInputFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from("a") });
+  await page.getByRole("button", { name: "新增作品", exact: true }).click();
+  await expect(toastWith(page, "已上傳 1 張照片")).toBeVisible();
+  expect(uploads).toBe(1);
+});
+
+test("檔案送完但伺服器一直沒有回應：逾時後重送", async ({ page }) => {
+  await page.clock.install();
+  // 要真的把檔案送出去，瀏覽器才會回報「已送完」，所以用一個收完不回應的伺服器。
+  const silent = createServer((request) => { request.resume(); });
+  await new Promise((resolve) => { silent.listen(0, "127.0.0.1", resolve); });
+  await mockGallery(page, photos(1));
+  let calls = 0;
+  await page.route("**/gallery/albums/a1/photos", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    calls += 1;
+    return calls === 1 ? route.continue({ url: `http://127.0.0.1:${silent.address().port}/` }) : route.fallback();
+  });
+  await openAlbum(page);
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "⬆ 上傳照片" }).click();
+  await (await chooser).setFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from("a") });
+  await expect(page.getByText("伺服器處理中")).toBeVisible();
+  await page.clock.runFor(240000);
+  expect(calls).toBe(1);
+  await page.clock.runFor(70000);
+  await expect.poll(() => calls).toBe(2);
+  silent.closeAllConnections();
+  silent.close();
 });

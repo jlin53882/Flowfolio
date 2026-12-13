@@ -41,6 +41,8 @@ async def image_response(
         # 同一張縮圖可能有好幾個請求在等，其中一個中斷時不可取消整件工作。
         future = asyncio.wrap_future(request_variants(settings, image_id, path))
         ready = await asyncio.shield(future)
+        if not ready and not path.is_file():  # 排隊期間照片被刪除
+            raise DomainError("圖片檔案不存在", 404, "media_missing")
     # 同一個圖片 ID 的內容不會改變，瀏覽器可直接沿用快取；縮圖產生失敗改用原圖時除外。
     cache = "private, max-age=31536000, immutable" if ready or not variant else "no-store"
     headers = {"Cache-Control": cache}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import sqlite3
@@ -9,11 +10,12 @@ import subprocess
 import sys
 import threading
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from app.api import image_response
 from app.core.config import get_settings
 from app.core.errors import DomainError
 from app.db.session import get_engine
@@ -71,7 +73,7 @@ def test_invalid_patches_do_not_crash(client):
     for path in (f"/api/v1/todos/{todo['id']}", f"/api/v1/portfolio/{item['id']}"):
         kept = client.patch(path, json={"date": None})
         assert (kept.status_code, kept.json()["date"]) == (200, "2026-12-01")
-        for time in ("99:99", "abc", "²:00"):
+        for time in ("001:2", "99:99", "abc", "²:00"):
             assert client.patch(path, json={"time": time}).status_code == 422
         assert client.patch(path, json={"time": "08:30"}).json()["time"] == "08:30"
         assert client.patch(path, json={"time": None}).json()["time"] is None
@@ -132,6 +134,55 @@ def test_truncated_image_is_rejected(client, image_format):
     cut = upload(client, album["id"], ("cut", data[: len(data) // 2], mime))
     assert cut.status_code == 422
     assert upload(client, album["id"], ("ok", data, mime)).status_code == 201
+
+
+def test_parallel_uploads_share_the_free_space(monkeypatch):
+    """兩個上傳各自都放得下、合起來放不下：後到的要在收檔案之前就拒絕。"""
+    free = storage.MIN_FREE_BYTES + 250
+    monkeypatch.setattr(storage.shutil, "disk_usage", lambda _: SimpleNamespace(free=free))
+    headers = [(b"content-type", b"multipart/form-data"), (b"content-length", b"100")]
+    scope = {"type": "http", "headers": headers}
+
+    async def receive():
+        return {"type": "http.request", "body": b"x" * 100}
+
+    async def scenario():
+        arrived, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_app(_, guarded, __):
+            await guarded()
+            arrived.set()
+            await release.wait()
+
+        async def fast_app(_, guarded, __):
+            await guarded()
+
+        first = asyncio.create_task(storage.RequestGuard(slow_app)(scope, receive, None))
+        await arrived.wait()
+        with pytest.raises(storage.RequestRejected) as error:
+            await storage.RequestGuard(fast_app)(scope, receive, None)
+        assert error.value.status_code == 507
+        release.set()
+        await first
+        await storage.RequestGuard(fast_app)(scope, receive, None)
+
+    asyncio.run(scenario())
+
+
+def test_photo_deleted_while_waiting_for_its_thumbnail(client, monkeypatch):
+    album = make_album(client)
+    photo = upload(client, album["id"], ("a.png", png(), "image/png")).json()["added"][0]
+    client.get(photo["thumb_url"])
+
+    def deleted(*_):
+        media_files()[0].unlink()
+        future = Future()
+        future.set_result(False)
+        return future
+
+    monkeypatch.setattr(image_response, "has_variants", lambda *_: False)
+    monkeypatch.setattr(image_response, "request_variants", deleted)
+    assert client.get(photo["thumb_url"]).status_code == 404
 
 
 def test_full_disk_is_reported_and_leaves_nothing(client, monkeypatch):
@@ -234,15 +285,19 @@ def test_album_deleted_during_upload_leaves_no_files(client, monkeypatch):
 # ───────────── 刪除 ─────────────
 
 
-def test_album_delete_needs_the_current_count(client):
+def test_album_delete_needs_the_current_content(client):
     album = make_album(client)
-    upload(client, album["id"], ("a.png", png(), "image/png"), ("b.png", png("#fff"), "image/png"))
+    first = upload(client, album["id"], ("a.png", png(), "image/png")).json()["added"][0]
     path = f"/api/v1/gallery/albums/{album['id']}"
-    stale = client.delete(f"{path}?expected_count=1")
-    assert stale.status_code == 409
-    assert "2 張" in stale.json()["error"]["message"]
-    assert client.get(f"{path}/photos").json()["total"] == 2
-    assert client.delete(f"{path}?expected_count=2").status_code == 204
+    seen = client.get(f"{path}/photos").json()["version"]
+    # 張數相同，但換成了另一張：使用者沒看過，不可以刪。
+    client.post("/api/v1/gallery/photos/delete", json={"ids": [first["id"]]})
+    upload(client, album["id"], ("b.png", png("#fff"), "image/png"))
+    stale = client.delete(path, params={"expected_version": seen})
+    assert (stale.status_code, stale.json()["error"]["code"]) == (409, "album_changed")
+    now = client.get(f"{path}/photos").json()
+    assert now["total"] == 1
+    assert client.delete(path, params={"expected_version": now["version"]}).status_code == 204
 
 
 def test_locked_file_is_deleted_later(client, monkeypatch):
@@ -360,6 +415,61 @@ def test_old_backups_keep_one_per_day_and_never_touch_other_files(client, monkey
     assert kept == [f"flowfolio-backup-202601{day:02d}-200000-000001.zip" for day in range(8, 21)]
 
 
+def test_complete_backup_outlives_incomplete_ones(client):
+    """照片遺失後做的備份不完整，不可以擠掉還救得回照片的那一份。"""
+    directory = get_settings().backup_dir
+    directory.mkdir(parents=True)
+    good = "flowfolio-backup-20260101-100000-000001.zip"
+    later = [
+        f"flowfolio-backup-202601{day:02d}-200000-000001-incomplete.zip" for day in range(1, 21)
+    ]
+    for name in [good, *later]:
+        (directory / name).write_bytes(b"x")
+    album = make_album(client)
+    photo = upload(client, album["id"], ("a.png", png(), "image/png")).json()["added"][0]
+    client.get(photo["thumb_url"])
+    media_files()[0].unlink()
+    made = create_backup(get_settings())["archive_name"]
+    assert made.endswith("-incomplete.zip")
+    names = {path.name for path in directory.iterdir()}
+    assert {good, made} <= names
+    assert len(names) == 15
+
+
+def test_backup_that_crosses_midnight_is_kept(client, monkeypatch):
+    class Tomorrow(backup_module.date):
+        @classmethod
+        def today(cls):
+            return cls(2099, 1, 1)
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "backup_keep_days", 1)
+    monkeypatch.setattr(backup_module, "date", Tomorrow)
+    first = create_backup(settings)["archive_name"]
+    second = create_backup(settings)["archive_name"]
+    assert {path.name for path in settings.backup_dir.iterdir()} == {second} != {first}
+
+
+def test_expired_backups_are_removed_even_when_the_disk_is_full(client, monkeypatch):
+    directory = get_settings().backup_dir
+    directory.mkdir(parents=True)
+    for hour in (10, 20):
+        (directory / f"flowfolio-backup-20260101-{hour}0000-000001.zip").write_bytes(b"x")
+    monkeypatch.setattr(storage.shutil, "disk_usage", lambda _: SimpleNamespace(free=0))
+    with pytest.raises(DomainError):
+        create_backup(get_settings())
+    assert [path.name for path in directory.iterdir()] == [
+        "flowfolio-backup-20260101-200000-000001.zip"
+    ]
+
+
+def test_database_from_before_the_gallery_can_be_backed_up(client):
+    with sqlite3.connect(get_settings().database_path) as database:
+        database.execute("DROP TABLE photos")
+    database.close()
+    assert create_backup(get_settings())["file_count"] == 1
+
+
 def test_backup_is_copied_elsewhere(client, tmp_path, monkeypatch):
     settings = get_settings()
     monkeypatch.setattr(settings, "backup_copy_dir", str(tmp_path / "other"))
@@ -435,6 +545,22 @@ def test_legacy_import_keeps_good_rows_when_one_fails(client, tmp_path):
     assert report["categories"]["works"]["imported"] == 2
     assert len(report["errors"]) == 3
     assert {row["name"] for row in client.get("/api/v1/works").json()} == {"一", "三"}
+
+
+def test_legacy_import_can_be_repeated_after_fixing_the_source(client, tmp_path):
+    def run(works):
+        with Session(get_engine()) as db:
+            source = legacy_source(tmp_path, works=works)
+            report = run_legacy_import(db, get_settings(), source, dry_run=False)
+        return report["categories"]["works"]["imported"]
+
+    # 「一」真的有兩筆一樣的紀錄，都要匯入。
+    assert run([{"name": "一"}, {"name": "二", "income": "abc"}, {"name": "一"}]) == 2
+    fixed = [{"name": "新"}, {"name": "一"}, {"name": "二", "income": 5}, {"name": "一"}]
+    assert run(fixed) == 2
+    assert run(fixed) == 0
+    names = [row["name"] for row in client.get("/api/v1/works").json()]
+    assert sorted(names) == sorted(["一", "一", "二", "新"])
 
 
 def test_legacy_import_skips_repeated_and_broken_images(client, tmp_path):
