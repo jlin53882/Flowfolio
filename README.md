@@ -20,7 +20,7 @@ Flowfolio 是單人、私人本機的工作與目標管理網站。它把接案�
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-目前支援的設定是 `FLOWFOLIO_ENV`、`FLOWFOLIO_DATA_DIR`、`FLOWFOLIO_HOST`、`FLOWFOLIO_PORT`、`FLOWFOLIO_FUNNEL_PORT`、`FLOWFOLIO_WEBHOOK_URL` 與選用的 `FLOWFOLIO_PDF_FONT`。Funnel port 預設為 `10000`，避免覆蓋同一台電腦上既有的 `443`／`8443` 服務；設定 `FLOWFOLIO_WEBHOOK_URL` 後，公開 Funnel 成功啟動會推送 Flowfolio 網址。Windows 啟動、公開 Funnel、健康監控、部署驗證、備份與測試腳本會先載入 `.env`；前端編譯與工作排程解除腳本不需要應用程式設定。
+目前支援的設定是 `FLOWFOLIO_ENV`、`FLOWFOLIO_DATA_DIR`、`FLOWFOLIO_HOST`、`FLOWFOLIO_PORT`、`FLOWFOLIO_FUNNEL_PORT`、`FLOWFOLIO_WEBHOOK_URL` ，以及選用的 `FLOWFOLIO_PDF_FONT`、`FLOWFOLIO_BACKUP_COPY_DIR`（備份另存位置）與 `FLOWFOLIO_BACKUP_KEEP_DAYS`（保留天數，預設 14）。Funnel port 預設為 `10000`，避免覆蓋同一台電腦上既有的 `443`／`8443` 服務；設定 `FLOWFOLIO_WEBHOOK_URL` 後，公開 Funnel 成功啟動會推送 Flowfolio 網址。Windows 啟動、公開 Funnel、健康監控、部署驗證、備份與測試腳本會先載入 `.env`；前端編譯與工作排程解除腳本不需要應用程式設定。
 
 ## 第一次啟動
 

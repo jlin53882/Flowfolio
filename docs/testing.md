@@ -32,7 +32,7 @@ npm run test:e2e
 Set-Location ..
 ```
 
-後端測試涵蓋純計價、統計單位、目標進度 API、唯一報價編號、CSV/PDF 產出、圖片路徑邊界與舊資料 dry-run/idempotency。前端 build 確認 Vite 可產出 FastAPI 需要的 `frontend/dist`；Stylelint 檢查 CSS；Playwright 對現有主要路由與五組 viewport 檢查水平溢位、鍵盤焦點、舊報價路由導回、目標區塊與視覺基準。視覺基準固定比較 viewport，避免不同作業系統的整頁高度與捲軸差異造成誤判。
+後端測試涵蓋純計價、統計單位、目標進度 API、唯一報價編號、CSV/PDF 產出、圖片路徑邊界與舊資料 dry-run/idempotency；`test_reliability.py` 涵蓋刪除與備份互斥、備份還原核對、磁碟不足、異常輸入與匯入部分失敗；`test_windows_scripts.py` 在暫存專案用假的 Tailscale 執行啟動、停止與監控腳本，不碰真的 Funnel、排程或正式服務。`state.spec.js` 涵蓋切換頁面、回應順序顛倒與多人同時修改。前端 build 確認 Vite 可產出 FastAPI 需要的 `frontend/dist`；Stylelint 檢查 CSS；Playwright 對現有主要路由與五組 viewport 檢查水平溢位、鍵盤焦點、舊報價路由導回、目標區塊與視覺基準。視覺基準固定比較 viewport，避免不同作業系統的整頁高度與捲軸差異造成誤判。
 
 ## 手動 smoke test
 
@@ -78,7 +78,7 @@ uv run pytest -n auto
 
 `-n auto` 會依目前 CPU 數量建立 worker，適合 CI 與完整回歸測試；測試很少或需要逐步除錯時，使用 `uv run pytest -n 0` 回到單程序。每個測試的資料庫都建立在 pytest 的獨立暫存目錄，不共用正式 `data/flowfolio.db`，因此可以安全平行執行。Playwright 本身已啟用 `fullyParallel`，前端版面與互動案例也會由 Playwright worker 分批執行。
 
-目前後端有 8 個測試，worker 啟動成本可能高於平行收益；這次仍先把平行策略接入 CI 與標準命令，待測試數量增加後收益會更明顯。需要快速定位單一失敗時，使用 `uv run pytest -n 0` 或 `scripts/windows/run-tests.ps1 -Serial`。
+需要快速定位單一失敗時，使用 `uv run pytest -n 0` 或 `scripts/windows/run-tests.ps1 -Serial`。
 
 ## CI 報告保存
 

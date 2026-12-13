@@ -9,6 +9,9 @@ const inflight = new Set();
 // 尚未被伺服器確認的變更，顯示時疊在快取上；失敗時移除即可還原。
 const pending = [];
 let generation = 0;
+// 每次讀取的先後順序，以及各 key 已寫入快取的是哪一次；較早送出卻較晚回來的回應不採用。
+let requests = 0;
+const written = new Map();
 const LIST_PATH = /^\/api\/v1\/(works|todos|goals|portfolio)(\?|$)/;
 
 function pagePath(key, offset, limit) {
@@ -16,13 +19,28 @@ function pagePath(key, offset, limit) {
 }
 
 // 工作紀錄要算分組合計、待辦和目標要在畫面端搜尋與分出已完成，一次讀完；作品集分頁載入。
-const pageSize = (key) => (/^\/api\/v1\/(works|todos|goals)/.test(key) ? 10000 : PAGE_SIZE);
+const MAX_PAGE = 10000;
+const readsAll = (key) => /^\/api\/v1\/(works|todos|goals)/.test(key);
+const pageSize = (key) => (readsAll(key) ? MAX_PAGE : PAGE_SIZE);
 
 const loadedCount = (key) => cache.get(key)?.items?.length ?? 0;
 
 function view(key) {
   const data = cache.get(key);
   return data === undefined ? undefined : pending.reduce((result, change) => change(key, result), data);
+}
+
+async function read(key, limit) {
+  if (!LIST_PATH.test(key)) return api(key);
+  const data = await api(pagePath(key, 0, Math.min(limit, MAX_PAGE)));
+  // 超過一次能讀的上限時接著讀完，合計與搜尋才不會漏掉後面的紀錄。
+  const wanted = readsAll(key) ? Infinity : limit;
+  while (data.items.length < Math.min(data.total, wanted)) {
+    const page = await api(pagePath(key, data.items.length, MAX_PAGE));
+    if (!page.items.length) break;
+    data.items.push(...page.items);
+  }
+  return data;
 }
 
 /** 向伺服器讀最新內容並寫入快取；清單會一次讀回目前已載入的筆數。 */
@@ -33,13 +51,16 @@ async function refresh(key) {
     for (;;) {
       const limit = Math.max(pageSize(key), loadedCount(key));
       const started = generation;
-      const data = await api(isList ? pagePath(key, 0, limit) : key);
+      const order = (requests += 1);
+      const data = await read(key, limit);
       // 讀取期間有寫入完成時，這份回應可能是舊的，重讀。
       if (started !== generation) continue;
       // 讀取期間又載入了更多頁時，重讀一次，避免快取比畫面短。
       if (isList && loadedCount(key) > limit) continue;
+      if (order < (written.get(key) || 0)) return;
+      written.set(key, order);
       cache.set(key, data);
-      return data;
+      return;
     }
   } finally {
     inflight.delete(key);

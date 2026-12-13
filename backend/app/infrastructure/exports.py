@@ -12,7 +12,8 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
 from ..core.config import Settings
-from ..db.models import Quote
+from ..db.models import Quote, QuoteItem
+from ..domain.pricing import quantity_from_milliunits, to_money
 from ..services import quote_totals
 
 
@@ -23,9 +24,15 @@ def safe_filename(value: str, fallback: str = "flowfolio") -> str:
 
 def csv_safe(value: object) -> str:
     text = str(value)
-    if text.startswith(("=", "+", "-", "@")):
+    # 試算表會略過開頭的空白與控制字元，所以先去掉再判斷。
+    if text.lstrip().startswith(("=", "+", "-", "@")) or text.startswith(("\t", "\r", "\n")):
         return "'" + text
     return text
+
+
+def _line_subtotal(item: QuoteItem) -> int:
+    """和報價總額同一種算法（四捨五入），明細加起來才會等於小計。"""
+    return int(to_money(quantity_from_milliunits(item.quantity_milliunits) * item.unit_price_minor))
 
 
 def quote_csv_bytes(quote: Quote) -> bytes:
@@ -34,7 +41,7 @@ def quote_csv_bytes(quote: Quote) -> bytes:
     writer.writerow(["報價單編號", "客戶", "日期", "項目", "數量", "單價（TWD）", "小計（TWD）"])
     for item in quote.items:
         quantity = item.quantity_milliunits / 1000
-        subtotal = round(quantity * item.unit_price_minor)
+        subtotal = _line_subtotal(item)
         writer.writerow(
             [
                 csv_safe(quote.quote_number),
@@ -101,7 +108,7 @@ def quote_pdf_bytes(quote: Quote, settings: Settings) -> bytes:
             document.setFont(font, 10)
             y = height - 60
         quantity = item.quantity_milliunits / 1000
-        subtotal = round(quantity * item.unit_price_minor)
+        subtotal = _line_subtotal(item)
         document.drawString(56, y, item.description[:48])
         document.drawRightString(360, y, f"{quantity:g}")
         document.drawRightString(450, y, f"{item.unit_price_minor:,}")

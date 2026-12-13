@@ -2,10 +2,27 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+def preview_engine(database_path: Path):
+    """預覽用的記憶體資料庫：內容複製自現有資料庫（有的話），不建立也不升級正式檔案。"""
+    from app.db.base import Base
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import StaticPool
+
+    memory = sqlite3.connect(":memory:", check_same_thread=False)
+    if database_path.is_file():
+        with closing(sqlite3.connect(f"{database_path.as_uri()}?mode=ro", uri=True)) as source:
+            source.backup(memory)
+    engine = create_engine("sqlite://", creator=lambda: memory, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    return engine
 
 
 def main() -> int:
@@ -32,9 +49,13 @@ def main() -> int:
     get_settings.cache_clear()
     get_engine.cache_clear()
     settings = get_settings()
-    upgrade_database()
     dry_run = not args.apply
-    with Session(get_engine()) as db:
+    if dry_run:
+        engine = preview_engine(settings.database_path)
+    else:
+        upgrade_database()
+        engine = get_engine()
+    with Session(engine) as db:
         report = run_legacy_import(
             db,
             settings,

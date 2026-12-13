@@ -24,7 +24,7 @@ const TARGETS = [
     api: (path, state) => {
       const work = () => ({ id: "w1", date: "2026-11-01", project: "日常", category: "測試", content: "", media: state.stored });
       if (path === "/api/v1/portfolio") return { list: { items: [work()], total: 1 } };
-      if (path === "/api/v1/portfolio/w1/media") return { saved: (skipped) => ({ ...work(), skipped }) };
+      if (path === "/api/v1/portfolio/w1/media") return { saved: (skipped) => ({ id: "w1", added: skipped ? [] : state.stored.slice(-1), skipped }) };
       return null;
     },
   },

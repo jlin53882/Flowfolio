@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     pdf_font: str | None = None
+    # 備份另存的位置（建議放在另一顆磁碟）；空白代表不另存。
+    backup_copy_dir: str | None = None
+    backup_keep_days: int = Field(default=14, ge=1)
 
     model_config = SettingsConfigDict(
         env_prefix="FLOWFOLIO_",

@@ -11,6 +11,9 @@ const API = "/api/v1/gallery";
 
 // 切換頁面再回來時先顯示上次讀到的相簿，再向伺服器更新。
 let albumCache = null;
+// 相簿清單的讀取順序：較早送出卻較晚回來的回應不採用。
+let albumRequests = 0;
+let albumWritten = 0;
 // 上傳開始或結束時重畫目前的畫面；換畫面時由新畫面接手，所以切走再回來也正確。
 let onUploadChange = () => {};
 
@@ -80,8 +83,11 @@ export async function renderGallery(outlet, h) {
     }
 
     async function refresh() {
+      const order = (albumRequests += 1);
       try {
         const albums = await api(`${API}/albums`);
+        if (order < albumWritten) return;
+        albumWritten = order;
         albumCache = albums;
         if (isLive(id)) draw(albums);
       } catch (error) {
@@ -93,8 +99,9 @@ export async function renderGallery(outlet, h) {
 
     onUploadChange = (_albumId, finished) => {
       if (!isLive(id)) return;
+      // 先用手上的資料重畫，「上傳中」立刻消失；之後更新失敗也不會一直掛著。
+      if (albumCache) draw(albumCache);
       if (finished) refresh();
-      else if (albumCache) draw(albumCache);
     };
     if (albumCache) draw(albumCache);
     await refresh();
@@ -122,7 +129,11 @@ export async function renderGallery(outlet, h) {
   async function showAlbum(album) {
     const id = ++screen;
     let photos = [];
-    let total = 0;
+    let total = album.photo_count;
+    // 下一頁從伺服器的第幾張開始。別人同時新增或刪除時，和畫面上的張數不一定相同。
+    let nextOffset = 0;
+    let reachedEnd = false;
+    let sequence = 0;
     let selecting = false;
     const selected = new Set();
     let busy = false;
@@ -147,7 +158,7 @@ export async function renderGallery(outlet, h) {
     const selectAll = button("全選", "button ghost small", () => { photos.forEach((photo) => selected.add(photo.id)); syncSelection(); });
     selectionBar.append(selectionText, selectAll, deleteSelected);
     const content = el("div", { className: "gallery-content" });
-    const more = button("顯示更多", "ghost small load-more", () => loadNext());
+    const more = button("顯示更多", "ghost small load-more", () => (reachedEnd ? reload().catch((error) => toast(formatError(error), "error")) : loadNext()));
     const uploadingStatus = el("p", { className: "muted", role: "status", text: UPLOADING_TEXT });
     const frame = el("div", { className: "page-frame gallery-album-page" }, [header, selectionBar, uploadingStatus, content]);
     outlet.replaceChildren(frame);
@@ -171,6 +182,8 @@ export async function renderGallery(outlet, h) {
     function syncSelection() {
       selectionBar.hidden = !selecting;
       selectionText.textContent = `已選 ${selected.size} 張`;
+      // 還有沒載入的照片時說清楚，避免以為整本都選到了。
+      selectAll.textContent = total > photos.length ? `全選已載入的 ${photos.length} 張` : "全選";
       deleteSelected.disabled = !selected.size;
       content.querySelectorAll(".gallery-photo").forEach((node) => {
         const on = selected.has(node.dataset.id);
@@ -216,20 +229,24 @@ export async function renderGallery(outlet, h) {
         content.append(day, grid);
       });
       if (total > photos.length) {
-        more.textContent = `顯示更多（尚有 ${total - photos.length} 張）`;
+        // 已讀到最後卻仍少幾張，代表期間有人改過相簿：由使用者按鈕重讀，不自動一直讀。
+        more.textContent = reachedEnd ? `相簿剛才有變動，重新整理（少了 ${total - photos.length} 張）` : `顯示更多（尚有 ${total - photos.length} 張）`;
         content.append(more);
-        observer.observe(more);
+        if (!reachedEnd) observer.observe(more);
       }
       syncSelection();
     }
 
     // 重新讀取目前已載入的範圍（新增或刪除後順序可能改變，不能只靠本機推算）。
     async function reload() {
+      const order = (sequence += 1);
       const limit = Math.min(MAX_PAGE, Math.max(PAGE_SIZE, photos.length));
       const page = await api(`${API}/albums/${album.id}/photos?limit=${limit}&offset=0`);
-      if (!isLive(id)) return;
+      if (!isLive(id) || order !== sequence) return;
       photos = page.items;
       total = page.total;
+      nextOffset = photos.length;
+      reachedEnd = false;
       for (const photoId of [...selected]) if (!photos.some((photo) => photo.id === photoId)) selected.delete(photoId);
       draw();
     }
@@ -237,18 +254,22 @@ export async function renderGallery(outlet, h) {
     async function loadNext() {
       if (busy) return;
       busy = true;
+      const order = sequence;
       observer.disconnect();
       try {
-        const page = await api(`${API}/albums/${album.id}/photos?limit=${PAGE_SIZE}&offset=${photos.length}`);
-        if (!isLive(id)) return;
+        const page = await api(`${API}/albums/${album.id}/photos?limit=${PAGE_SIZE}&offset=${nextOffset}`);
+        if (!isLive(id) || order !== sequence) return;
         const known = new Set(photos.map((photo) => photo.id));
         photos = [...photos, ...page.items.filter((photo) => !known.has(photo.id))];
         total = page.total;
+        nextOffset += page.items.length;
+        reachedEnd = !page.items.length;
         draw();
       } catch (error) {
+        if (!isLive(id)) return;
         toast(formatError(error), "error");
         more.textContent = "載入失敗，再試一次";
-        if (isLive(id)) content.append(more);
+        content.append(more);
       } finally { busy = false; }
     }
 
@@ -274,7 +295,11 @@ export async function renderGallery(outlet, h) {
       const ids = [...selected];
       if (!ids.length || !confirm(`確定刪除 ${ids.length} 張照片？此動作無法復原。`)) return;
       try {
-        await h.track(() => api(`${API}/photos/delete`, { method: "POST", body: { ids } }));
+        await h.track(async () => {
+          for (let start = 0; start < ids.length; start += MAX_PAGE) {
+            await api(`${API}/photos/delete`, { method: "POST", body: { ids: ids.slice(start, start + MAX_PAGE) } });
+          }
+        });
         toast(`已刪除 ${ids.length} 張照片`);
         albumCache = null;
         selected.clear();
@@ -307,14 +332,19 @@ export async function renderGallery(outlet, h) {
     }
 
     async function removeAlbum() {
-      const count = total || album.photo_count;
+      const count = total;
       if (!confirm(`確定刪除相簿「${album.name}」與裡面的 ${count} 張照片？此動作無法復原。`)) return;
       try {
-        await api(`${API}/albums/${album.id}`, { method: "DELETE" });
+        // 伺服器會核對張數：確認之後才有人傳進來的照片，不會跟著被刪掉。
+        await h.track(() => api(`${API}/albums/${album.id}?expected_count=${count}`, { method: "DELETE" }));
         albumCache = null;
         toast("相簿已刪除");
         if (isLive(id)) showAlbums();
-      } catch (error) { toast(formatError(error), "error"); }
+      } catch (error) {
+        toast(formatError(error), "error");
+        // 張數不同時重讀，畫面顯示最新內容，讓使用者看過再決定。
+        if (error?.code === "album_changed") await reload().catch(() => {});
+      }
     }
 
     onUploadChange = (albumId, finished) => {

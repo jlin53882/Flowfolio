@@ -2,34 +2,55 @@
 
 ## 備份內容
 
-`backend/app/infrastructure/backup.py` 使用 SQLite `Connection.backup()` 建立一致性資料庫快照，再將 `data/media` 與 manifest 放入 ZIP。manifest 包含時間、檔案數、檔案大小與 SHA-256。流程採暫存資料夾 → 產生 manifest → 建立暫存 ZIP → 原子更名，失敗不覆蓋上一份備份。圖片檔在 ZIP 內不再壓縮；`data/thumbnails` 是可重建的縮圖快取，不納入備份，還原後由服務啟動時自動補產。
+`backend/app/infrastructure/backup.py` 先用 SQLite `Connection.backup()` 建立一致的資料庫快照，再依「快照裡有紀錄的照片」逐張把原圖寫進 ZIP，邊寫邊算 SHA-256，不另外複製一份照片。manifest 記錄時間、檔案數、每個檔案的大小與 SHA-256，以及 `missing_files`（資料庫有紀錄、原圖卻不見的照片）。全部寫完才改成正式檔名，失敗不影響之前的備份。
 
-## 備份流程圖
+- 備份期間網站可以照常使用。刪除照片會立刻生效，但原檔等備份結束才真的刪掉，所以備份裡的資料庫和照片一定對得起來。
+- 同時只會有一個備份；磁碟至少要留 2 GB，不夠就不開始。
+- `data/thumbnails` 是可重建的縮圖，不納入備份，還原後由服務自動補產。
 
 ```mermaid
 flowchart LR
     Running[(運作中的 SQLite)] -->|Connection.backup| Snapshot[暫存 flowfolio.db]
-    Media[(data/media)] --> Copy[暫存媒體副本]
-    Snapshot --> Manifest[計算 SHA-256 與檔案清單]
-    Copy --> Manifest
-    Manifest --> Zip[建立暫存 ZIP]
-    Zip --> Atomic[原子更名]
+    Snapshot -->|照片清單| Zip[建立暫存 ZIP]
+    Media[(data/media)] -->|逐張寫入並計算 SHA-256| Zip
+    Zip --> Atomic[改成正式檔名]
     Atomic --> Archive[(data/backups/*.zip)]
+    Archive -->|選用| Copy[(FLOWFOLIO_BACKUP_COPY_DIR)]
 ```
 
-```powershell
-uv run python backend/scripts/backup.py
-```
+## 建立備份
 
-或在網站設定頁按「建立備份」。備份位置預設為 `data/backups`，正式環境建議將資料目錄設在 Git 工作樹之外並另存一份到不同磁碟。
+| 方式 | 說明 |
+| --- | --- |
+| 設定頁「建立完整備份」 | 網站沒有登入，任何人都能按，所以每天最多 5 次 |
+| `.\scripts\windows\backup.ps1` | 手動執行，不限次數；結果記在 `reports\backup.log` |
+| `.\scripts\windows\install-backup-task.ps1` | 安裝每日自動備份，預設 03:00，可加 `-At 22:30`；電腦當時沒開會補做。解除用 `uninstall-backup-task.ps1` |
 
-## 還原前
+結束碼：0 是完整成功；1 是沒有建立備份；2 是備份已建立，但有照片原檔遺失，或沒有成功另存。
 
-1. 停止 FastAPI 與任何寫入程序。
-2. 驗證 ZIP 內 manifest 與檔案 SHA-256。
-3. 先對目前資料目錄建立一份原狀備份。
-4. 將還原內容放到暫存資料目錄，先執行健康檢查與列表讀取。
-5. 使用者確認後才切換 `FLOWFOLIO_DATA_DIR`，不直接覆蓋未備份的正式資料。
+## 保留與另存
+
+- 當天的備份全留；之前每天留最後一份，連同今天共 14 天（`FLOWFOLIO_BACKUP_KEEP_DAYS`）。以天為單位，所以一天內備份再多次也不會擠掉前幾天的。
+- 只清理新檔名格式（`flowfolio-backup-年月日-時分秒-微秒.zip`）的檔案。舊格式（檔名含 `T` 與 `Z`）和自己放進去的檔案永遠不會自動刪除，需要時請手動整理。
+- 原圖不壓縮，每份備份大約等於全部照片的大小，14 天就是約 14 倍，請確認磁碟放得下。
+- 備份預設和資料在同一顆磁碟，磁碟壞掉會一起消失。在 `.env` 設定 `FLOWFOLIO_BACKUP_COPY_DIR` 可自動另存一份到別的磁碟或雲端同步資料夾，並套用相同的保留天數。
+
+## 還原
+
+1. 執行 `.\scripts\windows\stop-public-funnel.ps1 -Maintenance`。這會停止公開，並讓健康監控在維護期間不自動啟動任何服務。
+2. 停止 Flowfolio 服務（關閉執行 `start-prod.ps1` 的視窗，或結束該程序），保留目前的資料目錄不動。
+3. 把 ZIP 解壓縮到一個新的空資料夾，例如 `D:\FlowfolioRestore`。裡面會有 `flowfolio.db`、`media` 與 `manifest.json`。
+4. 核對 SHA-256；下面的指令沒有列出任何檔案就代表全部正確：
+
+   ```powershell
+   $restore = "D:\FlowfolioRestore"
+   (Get-Content "$restore\manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json).files | Where-Object { (Get-FileHash -LiteralPath "$restore\$($_.path)" -Algorithm SHA256).Hash -ne $_.sha256 } | Select-Object path
+   ```
+
+5. 把 `.env` 的 `FLOWFOLIO_DATA_DIR` 改成新資料夾，執行 `.\scripts\windows\start-prod.ps1`，在本機確認紀錄、相簿張數與照片都正確。
+6. 確認無誤後執行 `.\scripts\windows\start-public-funnel.ps1` 恢復公開，維護模式同時結束。有問題就把 `FLOWFOLIO_DATA_DIR` 改回原本的資料夾。
+
+不要直接覆蓋原本的資料目錄。
 
 ## 升級
 

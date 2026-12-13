@@ -94,7 +94,7 @@ function api(method, path, query, body) {
     return row;
   }
   const row = rows.find((item) => item.id === id);
-  if (sub === "media") { row.media = [...row.media, media(`m${(serial += 1)}`)]; return row; }
+  if (sub === "media") { const added = [media(`m${(serial += 1)}`)]; row.media = [...row.media, ...added]; return { id: row.id, added, skipped: 0 }; }
   if (sub === "progress") { row.status = body.current_value === "0" ? "active" : "completed"; row.progress_percent = row.status === "active" ? 0 : 100; row.completed_at = now; } else Object.assign(row, body);
   return row;
 }
@@ -348,7 +348,7 @@ async function scenario(page, viewport, origin) {
   await measure("日常照片庫：勾選一張", click(page.locator(".gallery-photo").nth(0)), on(1));
   await measure("日常照片庫：取消勾選", click(page.locator(".gallery-photo").nth(0)), on(0));
   await measure("日常照片庫：勾選整天", click(page.locator(".gallery-day-check").first()), on(8));
-  await measure("日常照片庫：全選", click(button("全選")), on(60));
+  await measure("日常照片庫：全選", click(page.getByRole("button", { name: /^全選/ })), on(60));
   await measure("日常照片庫：結束選取", click(button("完成")), "$('.gallery-selection').hidden && " + on(0));
   await button("選取").click();
   await page.locator(".gallery-photo").nth(0).click();

@@ -359,7 +359,7 @@ td.numeric, th.numeric { text-align: right; }
 .viewer-action { display: grid; justify-items: center; gap: 4px; min-width: 72px; min-height: 44px; padding: 4px 8px; border: 0; background: none; color: #fff; font-size: 16px; text-decoration: none; cursor: pointer; }
 .viewer-action:disabled { opacity: .5; cursor: progress; }
 .viewer-action-icon { font-size: 22px; line-height: 1; }
-#toast-area { position: fixed; right: 22px; bottom: 22px; display: grid; gap: 8px; z-index: 20; }
+#toast-area { position: fixed; inset: auto 22px 22px auto; display: grid; gap: 8px; margin: 0; padding: 0; overflow: visible; border: 0; background: none; z-index: 20; }
 .toast { max-width: min(360px, calc(100vw - 44px)); padding: 12px 15px; border-radius: 11px; color: white; background: rgba(60, 128, 184, .82); box-shadow: 0 12px 25px rgba(3,10,24,.4); font-size: 16px; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
 .toast.error { background: rgba(185, 90, 106, .82); }
 #upload-area { position: fixed; right: 22px; top: 86px; display: grid; gap: 8px; width: min(320px, calc(100vw - 44px)); z-index: 19; }

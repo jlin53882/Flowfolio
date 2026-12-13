@@ -319,7 +319,8 @@ def test_concurrent_identical_uploads_store_one(client):
 def test_missing_stored_file_does_not_break_upload(client):
     """比對時舊檔案不在了（遺失或剛好被刪）：照常存新的。"""
     album = make_album(client)
-    upload(client, album["id"], ("a.png", png(), "image/png"))
+    photo = upload(client, album["id"], ("a.png", png(), "image/png")).json()["added"][0]
+    client.get(photo["thumb_url"])  # 等縮圖做完，檔案才沒有被開啟
     media = get_settings().media_dir / "gallery" / album["id"]
     next(media.iterdir()).unlink()
     again = upload(client, album["id"], ("a.png", png(), "image/png"))

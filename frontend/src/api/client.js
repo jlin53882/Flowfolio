@@ -30,6 +30,8 @@ export async function api(path, options = {}) {
   return payload;
 }
 
+const STALL_TIMEOUT = 60000;
+
 /**
  * 上傳表單資料並回報傳送比例（0～1）。fetch 沒有上傳進度事件，所以用 XMLHttpRequest。
  * 比例到 1 代表檔案已送出，伺服器可能還在處理。
@@ -38,7 +40,12 @@ export function upload(path, body, onProgress) {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open("POST", path);
-    request.upload.addEventListener("progress", (event) => { if (event.lengthComputable) onProgress(event.loaded / event.total); });
+    // 傳送途中太久沒有任何進展（例如換了網路），當成連線中斷，由呼叫端重試；送完後伺服器處理多久都等。
+    let stalled;
+    const watch = () => { clearTimeout(stalled); stalled = setTimeout(() => request.abort(), STALL_TIMEOUT); };
+    request.upload.addEventListener("loadstart", watch);
+    request.upload.addEventListener("progress", (event) => { watch(); if (event.lengthComputable) onProgress(event.loaded / event.total); });
+    request.upload.addEventListener("loadend", () => clearTimeout(stalled));
     request.upload.addEventListener("load", () => onProgress(1));
     request.addEventListener("load", () => {
       let payload = null;
