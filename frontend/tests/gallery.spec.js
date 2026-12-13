@@ -206,12 +206,19 @@ test("上傳中顯示張數、速度和剩餘時間，並保持螢幕不鎖", as
   expect(await page.evaluate(() => window.wake)).toEqual({ requested: 1, released: 1 });
 });
 
-test("混入太大的檔案時，其他照片照傳", async ({ page }) => {
+test("混入格式不符的檔案時，其他照片照傳", async ({ page }) => {
   const state = await mockGallery(page, { photos: sample });
-  const big = { name: "超大.png", mimeType: "image/png", buffer: Buffer.alloc(8 * 1024 * 1024 + 1) };
-  await openAlbumAndUpload(page, [...pngs(2), big]);
-  await expect(page.locator(".toast.error", { hasText: "已上傳 2 張，1 張沒有成功（「超大.png」" })).toBeVisible();
+  const note = { name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("hello") };
+  await openAlbumAndUpload(page, [...pngs(2), note]);
+  await expect(page.locator(".toast.error", { hasText: "已上傳 2 張，1 張沒有成功（「note.txt」" })).toBeVisible();
   expect(state.uploads).toBe(2);
+});
+
+test("超過 8 MB 的照片照常上傳", async ({ page }) => {
+  const state = await mockGallery(page, { photos: sample });
+  await openAlbumAndUpload(page, [{ name: "大.png", mimeType: "image/png", buffer: Buffer.alloc(9 * 1024 * 1024) }]);
+  await expect(page.locator(".toast", { hasText: "已上傳 1 張照片" })).toBeVisible();
+  expect(state.uploads).toBe(1);
 });
 
 test("格式不符的檔案在送出前就被擋下", async ({ page }) => {

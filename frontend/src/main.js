@@ -957,13 +957,11 @@ const renderTodos = (outlet) => renderTaskPage(outlet, TODO_PAGE);
 const renderGoals = (outlet) => renderTaskPage(outlet, GOAL_PAGE);
 
 const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
-const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 
-// 送出前先檢查圖片格式與大小（與後端限制一致），避免作品建立後才發現圖片被拒絕。
+// 送出前先檢查圖片格式（與後端限制一致），避免作品建立後才發現圖片被拒絕。
 function checkPhotos(files) {
   for (const file of files) {
     if (!PHOTO_TYPES.includes(file.type)) return `「${file.name}」不是 JPG、PNG 或 WebP 圖片（手機的 HEIC 格式需先轉成 JPG）。`;
-    if (file.size > MAX_PHOTO_BYTES) return `「${file.name}」有 ${(file.size / 1024 / 1024).toFixed(1)} MB，單張不可超過 8 MB。`;
   }
   return "";
 }

@@ -8,9 +8,8 @@ const MAX_PAGE = 500;
 // 圖片一律以原檔上傳，不在瀏覽器端壓縮或縮小。
 const UPLOAD_PARALLEL = 3;
 const UPLOAD_RETRIES = 2;
-// 伺服器只拒絕那一張（檔案太大、格式或內容不符）的狀態碼：跳過它，其餘照傳。
+// 伺服器只拒絕那一張（尺寸、格式或內容不符）的狀態碼：跳過它，其餘照傳。
 const FILE_REJECTED = [413, 422];
-const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const WEEKDAYS = "日一二三四五六";
 const API = "/api/v1/gallery";
@@ -44,7 +43,6 @@ export function groupByDay(photos) {
 export function checkFiles(files) {
   for (const file of files) {
     if (!ALLOWED_TYPES.includes(file.type)) return `「${file.name}」不是 JPG、PNG 或 WebP 圖片。`;
-    if (file.size > MAX_PHOTO_BYTES) return `「${file.name}」有 ${(file.size / 1024 / 1024).toFixed(1)} MB，單張不可超過 8 MB。`;
   }
   return "";
 }

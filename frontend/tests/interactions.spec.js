@@ -202,17 +202,13 @@ test("連點新增只會建立一件作品，送出後畫面立刻更新", async
   expect(creates).toHaveLength(1);
 });
 
-test("圖片太大或格式不符時在送出前就提示，不會建立作品", async ({ page }) => {
+test("圖片格式不符時在送出前就提示，不會建立作品", async ({ page }) => {
   await mockApi(page, { portfolio: [] });
   const writes = [];
   page.on("request", (request) => { if (request.method() !== "GET" && request.url().includes("/api/v1/portfolio")) writes.push(request.url()); });
   await page.goto("/#/portfolio");
   await page.getByRole("button", { name: "＋ 新增作品" }).click();
   await page.locator('[name="project"]').fill("大圖作品");
-  await page.locator('[name="files"]').setInputFiles({ name: "big.jpg", mimeType: "image/jpeg", buffer: Buffer.alloc(9 * 1024 * 1024) });
-  await page.getByRole("button", { name: "新增作品", exact: true }).click();
-  await expect(page.locator(".form-error")).toContainText("big.jpg");
-  await expect(page.locator(".form-error")).toContainText("8 MB");
   await page.locator('[name="files"]').setInputFiles({ name: "photo.heic", mimeType: "image/heic", buffer: Buffer.from("x") });
   await page.getByRole("button", { name: "新增作品", exact: true }).click();
   await expect(page.locator(".form-error")).toContainText("HEIC");

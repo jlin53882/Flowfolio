@@ -135,8 +135,6 @@ def test_upload_validation_rolls_back_whole_batch(client):
     assert bad_type.json()["error"]["code"] == "invalid_media_type"
     broken = upload(client, album["id"], ("fake.png", b"not an image", "image/png"))
     assert broken.status_code == 422
-    too_big = upload(client, album["id"], ("big.png", b"0" * (8 * 1024 * 1024 + 1), "image/png"))
-    assert too_big.status_code == 422
     assert upload(client, "missing", ("ok.png", png(), "image/png")).status_code == 404
 
     assert client.get(f"/api/v1/gallery/albums/{album['id']}/photos").json()["total"] == 0
@@ -327,3 +325,17 @@ def test_missing_stored_file_does_not_break_upload(client):
     again = upload(client, album["id"], ("a.png", png(), "image/png"))
     assert again.status_code == 201
     assert (len(again.json()["added"]), again.json()["skipped"]) == (1, 0)
+
+
+def test_large_file_is_accepted_and_kept_as_is(client):
+    """單張沒有檔案大小上限（尺寸上限仍在）。"""
+    album = make_album(client)
+    stream = io.BytesIO()
+    Image.effect_noise((3200, 3200), 100).save(stream, format="PNG")
+    original = stream.getvalue()
+    assert len(original) > 8 * 1024 * 1024
+    response = upload(client, album["id"], ("big.png", original, "image/png"))
+    assert response.status_code == 201, response.text
+    added = response.json()["added"][0]
+    assert added["size_bytes"] == len(original)
+    assert client.get(added["url"]).content == original

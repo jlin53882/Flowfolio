@@ -33,7 +33,6 @@ ALLOWED_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp
 # 有些用戶端（例如 iOS 捷徑）不會替檔案標明格式；這時改看檔案內容判斷。
 UNLABELED_TYPES = {None, "", "application/octet-stream"}
 FORMAT_TO_TYPE = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
-MAX_BYTES = 8 * 1024 * 1024
 MAX_PIXELS = 8000
 MAX_FILES_PER_UPLOAD = 50
 COVER_COUNT = 6
@@ -210,8 +209,6 @@ async def read_upload(file: UploadFile) -> tuple[bytes, date | None, str]:
     if declared not in ALLOWED_TYPES and declared not in UNLABELED_TYPES:
         raise DomainError("只接受 JPG、PNG 或 WebP 圖片", 422, "invalid_media_type")
     data = await file.read()
-    if len(data) > MAX_BYTES:
-        raise DomainError("單張圖片不可超過 8 MB", 422, "media_too_large")
     taken, mime = await run_in_threadpool(_inspect_image, data, declared)
     return data, taken, mime
 

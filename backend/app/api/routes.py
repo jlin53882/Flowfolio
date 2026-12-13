@@ -316,8 +316,6 @@ async def add_portfolio_media(
             if file.content_type not in allowed:
                 raise DomainError("只接受 JPG、PNG 或 WebP 圖片", 422, "invalid_media_type")
             data = await file.read()
-            if len(data) > 8 * 1024 * 1024:
-                raise DomainError("單張圖片不可超過 8 MB", 422, "media_too_large")
             try:
                 with Image.open(io.BytesIO(data)) as image:
                     image.verify()
