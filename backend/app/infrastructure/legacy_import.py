@@ -137,6 +137,13 @@ def run_legacy_import(
     runs = db.execute(select(LegacyImportRun.source_path, LegacyImportRun.source_sha256)).all()
     versions = {digest for path, digest in runs if Path(path).resolve() == source}
     # 記次數是因為同一份來源裡可能真的有兩筆一模一樣的紀錄。
+    run = LegacyImportRun(
+        source_path=str(source), source_sha256=source_hash, dry_run=False, report_json="{}"
+    )
+    if not dry_run:
+        # 先登記來源再匯入：中途中斷、修正檔案後重跑，也認得已經匯入的。
+        db.add(run)
+        db.commit()
     done = select(LegacyImportItem.category, LegacyImportItem.content_sha256).where(
         LegacyImportItem.status == "imported",
         LegacyImportItem.source_sha256.in_(versions | {source_hash}),
@@ -302,14 +309,7 @@ def run_legacy_import(
                 category_report["errors"].append({"index": index, "reason": str(exc)})
                 report["errors"].append(f"{category}[{index}]：{exc}")
     if not dry_run:
-        db.add(
-            LegacyImportRun(
-                source_path=str(source),
-                source_sha256=source_hash,
-                dry_run=False,
-                report_json=json.dumps(report, ensure_ascii=False),
-            )
-        )
+        run.report_json = json.dumps(report, ensure_ascii=False)
         db.commit()
     if report_path:
         report_path.parent.mkdir(parents=True, exist_ok=True)

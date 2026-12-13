@@ -245,6 +245,40 @@ test("選取一整天時，載入途中改變主意：不會又被選回來", as
   await expect(page.getByText("已選 59 張", { exact: true })).toBeVisible();
 });
 
+test("載入較舊那天時再選較新的一天：兩天都完整選到", async ({ page }) => {
+  const newer = photos(10, "n").map((row) => ({ ...row, taken_date: "2021-01-01" }));
+  const state = await mockGallery(page, [...newer, ...photos(100)]);
+  let release;
+  state.onPhotos = (offset) => (offset && !release ? new Promise((resolve) => { release = () => resolve(false); }) : null);
+  await openAlbum(page);
+  await page.locator(".gallery-day-check").nth(1).click();
+  await expect.poll(() => Boolean(release)).toBe(true);
+  await page.locator(".gallery-day-check").first().click();
+  await expect(page.getByText("已選 60 張，正在載入當天其餘照片")).toBeVisible();
+  await expect(page.getByRole("button", { name: "刪除選取" })).toBeDisabled();
+  release();
+  await expect(page.getByText("已選 110 張", { exact: true })).toBeVisible();
+});
+
+test("刪完已載入的照片但重讀失敗：不會誤說相簿是空的", async ({ page }) => {
+  const state = await mockGallery(page, photos(130));
+  let offline = true;
+  state.onPhotos = (offset) => (offset ? new Promise(() => {}) : null);
+  await page.route("**/photos/delete", (route) => {
+    state.photos = state.photos.slice(60);
+    state.onPhotos = () => offline;
+    return route.fulfill(body({ deleted: 60 }));
+  });
+  await openAlbum(page);
+  await page.getByRole("button", { name: "選取", exact: true }).click();
+  await page.getByRole("button", { name: "全選已載入的 60 張" }).click();
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "刪除選取" }).click();
+  await expect(toastWith(page, "已刪除 60 張照片")).toBeVisible();
+  await expect(page.getByText("這個相簿還沒有照片")).toHaveCount(0);
+  await expect(page.locator(".load-more")).toBeVisible();
+});
+
 test("刪除成功但重讀失敗：已刪的照片仍從畫面消失", async ({ page }) => {
   const state = await mockGallery(page, photos(3));
   await page.route("**/photos/delete", (route) => { state.onPhotos = () => true; return route.fulfill(body({ deleted: 1 })); });

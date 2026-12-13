@@ -141,9 +141,8 @@ export async function renderGallery(outlet, h) {
     let selecting = false;
     const selected = new Set();
     let loading = null;
-    // 整天選取會邊載入邊選；使用者改動選取後，先前還在進行的就作廢。
-    let dayTask = 0;
-    let dayLoading = false;
+    // 正在邊載入邊選取的那一天；使用者取消其中的照片時設回 null，不會又被選回來。
+    let loadingDay = null;
 
     const title = el("h2", { text: album.name });
     const back = el("button", { className: "gallery-back", type: "button", "aria-label": "返回相簿", text: "←" });
@@ -162,7 +161,7 @@ export async function renderGallery(outlet, h) {
     const selectionBar = el("div", { className: "gallery-selection", hidden: "" });
     const selectionText = el("span", { role: "status" });
     const deleteSelected = button("刪除選取", "button danger small", removePhotos);
-    const selectAll = button("全選", "button ghost small", () => { cancelDay(); photos.forEach((photo) => selected.add(photo.id)); syncSelection(); });
+    const selectAll = button("全選", "button ghost small", () => { photos.forEach((photo) => selected.add(photo.id)); syncSelection(); });
     selectionBar.append(selectionText, selectAll, deleteSelected);
     const content = el("div", { className: "gallery-content" });
     const more = button("顯示更多", "ghost small load-more", () => (reachedEnd ? reload() : loadNext()));
@@ -178,13 +177,8 @@ export async function renderGallery(outlet, h) {
       frame.querySelectorAll("[data-upload]").forEach((node) => { node.disabled = running; });
     }
 
-    function cancelDay() {
-      dayTask += 1;
-      dayLoading = false;
-    }
-
     function setSelecting(value) {
-      cancelDay();
+      loadingDay = null;
       selecting = value;
       selected.clear();
       selectButton.textContent = selecting ? "完成" : "選取";
@@ -194,10 +188,10 @@ export async function renderGallery(outlet, h) {
 
     function syncSelection() {
       selectionBar.hidden = !selecting;
-      selectionText.textContent = dayLoading ? `已選 ${selected.size} 張，正在載入當天其餘照片…` : `已選 ${selected.size} 張`;
+      selectionText.textContent = loadingDay ? `已選 ${selected.size} 張，正在載入當天其餘照片…` : `已選 ${selected.size} 張`;
       // 還有沒載入的照片時說清楚，避免以為整本都選到了。
       selectAll.textContent = total > photos.length ? `全選已載入的 ${photos.length} 張` : "全選";
-      deleteSelected.disabled = dayLoading || !selected.size;
+      deleteSelected.disabled = Boolean(loadingDay) || !selected.size;
       content.querySelectorAll(".gallery-photo").forEach((node) => {
         const on = selected.has(node.dataset.id);
         node.classList.toggle("on", on);
@@ -210,37 +204,47 @@ export async function renderGallery(outlet, h) {
     }
 
     // 選取一整天。這一天可能還有照片沒載入，要先載完才算「全部」。
+    // 照片由新到舊載入，所以同一時間只有最後一天可能不完整；期間仍可選取其他天。
     async function toggleDay(date) {
       if (!selecting) setSelecting(true);
-      cancelDay();
-      const task = dayTask;
       const ids = () => photos.filter((photo) => photo.taken_date === date).map((photo) => photo.id);
+      const partial = () => photos.at(-1)?.taken_date === date && total > photos.length && !reachedEnd;
       if (ids().every((photoId) => selected.has(photoId))) {
+        if (loadingDay === date) loadingDay = null;
         ids().forEach((photoId) => selected.delete(photoId));
         syncSelection();
         return;
       }
-      for (;;) {
-        ids().forEach((photoId) => selected.add(photoId));
+      ids().forEach((photoId) => selected.add(photoId));
+      if (partial()) loadingDay = date;
+      syncSelection();
+      while (loadingDay === date) {
         const before = photos.length;
-        dayLoading = photos.at(-1)?.taken_date === date && total > before && !reachedEnd;
-        syncSelection();
-        if (!dayLoading) return;
         await loadNext(MAX_PAGE);
-        if (!isLive(id) || task !== dayTask) return;
-        if (photos.length <= before && !reachedEnd) {
-          dayLoading = false;
-          syncSelection();
-          toast(`這一天的照片沒有全部載入，目前選了 ${selected.size} 張`, "error");
-          return;
-        }
+        if (!isLive(id) || loadingDay !== date) return;
+        ids().forEach((photoId) => selected.add(photoId));
+        const failed = partial() && photos.length <= before;
+        if (failed || !partial()) loadingDay = null;
+        syncSelection();
+        if (failed) toast(`這一天的照片沒有全部載入，目前選了 ${selected.size} 張`, "error");
       }
+    }
+
+    // 確認刪掉的先從畫面拿掉，之後重讀失敗也不會還看得到。
+    function dropPhotos(ids) {
+      ids.forEach((photoId) => selected.delete(photoId));
+      const left = photos.filter((photo) => !ids.includes(photo.id));
+      const dropped = photos.length - left.length;
+      total = Math.max(left.length, total - dropped);
+      nextOffset = Math.max(0, nextOffset - dropped);
+      photos = left;
     }
 
     function draw() {
       observer.disconnect();
       content.replaceChildren();
-      if (!photos.length) {
+      if (!total) {
+        syncSelection();
         content.append(emptyState("這個相簿還沒有照片", makeUploadButton()));
         return;
       }
@@ -256,7 +260,7 @@ export async function renderGallery(outlet, h) {
           node.append(el("img", { src: photo.thumb_url, alt: photo.original_name, loading: "lazy", decoding: "async" }), el("span", { className: "gallery-tick", "aria-hidden": "true", text: "✓" }));
           node.addEventListener("click", () => {
             if (!selecting) { h.openImageViewer(photos, index, { title: (item) => fullDate(item.taken_date), onDelete: removeOne }); return; }
-            cancelDay();
+            if (loadingDay === photo.taken_date) loadingDay = null;
             if (selected.has(photo.id)) selected.delete(photo.id); else selected.add(photo.id);
             syncSelection();
           });
@@ -353,12 +357,7 @@ export async function renderGallery(outlet, h) {
           for (let start = 0; start < ids.length; start += MAX_PAGE) {
             const batch = ids.slice(start, start + MAX_PAGE);
             deleted += (await api(`${API}/photos/delete`, { method: "POST", body: { ids: batch } })).deleted;
-            // 確認刪掉的先從畫面拿掉，之後重讀失敗也不會還看得到。
-            batch.forEach((photoId) => selected.delete(photoId));
-            const left = photos.filter((photo) => !batch.includes(photo.id));
-            total = Math.max(left.length, total - (photos.length - left.length));
-            nextOffset = Math.max(0, nextOffset - (photos.length - left.length));
-            photos = left;
+            dropPhotos(batch);
           }
         });
         const gone = ids.length - deleted;
@@ -381,8 +380,8 @@ export async function renderGallery(outlet, h) {
       } catch (error) { toast(formatError(error), "error"); return false; }
       toast("已刪除 1 張照片");
       albumCache = null;
-      selected.delete(photo.id);
-      if (isLive(id)) reload();
+      dropPhotos([photo.id]);
+      if (isLive(id)) { draw(); reload(); }
       return true;
     }
 
