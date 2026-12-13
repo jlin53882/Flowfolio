@@ -6,17 +6,13 @@
 
 from __future__ import annotations
 
-import io
-import logging
 import threading
-import uuid
-from datetime import date, datetime
-from pathlib import Path
+from collections.abc import Iterable
+from datetime import date
 from typing import Any
 
 from fastapi import UploadFile
 from fastapi.concurrency import run_in_threadpool
-from PIL import ExifTags, Image
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -24,27 +20,28 @@ from sqlalchemy.orm import Session
 from .core.config import Settings
 from .core.errors import DomainError
 from .db.models import Photo, PhotoAlbum
-from .infrastructure.files import has_identical_file
-from .infrastructure.images import remove_variants, verify_image
+from .infrastructure.files import (
+    discard_files,
+    mark_for_deletion,
+    purge_marked_files,
+    split_identical,
+)
+from .infrastructure.images import request_variants
+from .infrastructure.uploads import store_images
 
-logger = logging.getLogger(__name__)
-
-ALLOWED_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
-# 有些用戶端（例如 iOS 捷徑）不會替檔案標明格式；這時改看檔案內容判斷。
-UNLABELED_TYPES = {None, "", "application/octet-stream"}
-FORMAT_TO_TYPE = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
 MAX_FILES_PER_UPLOAD = 50
 COVER_COUNT = 6
 
-# 讓「查重＋寫入紀錄」一次只做一個：斷線重試和原本那次同時進來也不會存成兩張。
-_commit_lock = threading.Lock()
+# 照片紀錄的新增與刪除一次只做一個：斷線重試不會存成兩張，刪相簿時也不會漏掉剛傳完的照片。
+_write_lock = threading.Lock()
 
 
 def photo_to_dict(photo: Photo) -> dict[str, Any]:
     base = f"/api/v1/gallery/photos/{photo.id}/file"
-    return {
+    data = {
         "id": photo.id,
         "album_id": photo.album_id,
+        "kind": photo.kind,
         "original_name": photo.original_name,
         "mime_type": photo.mime_type,
         "size_bytes": photo.size_bytes,
@@ -52,14 +49,35 @@ def photo_to_dict(photo: Photo) -> dict[str, Any]:
         "url": base,
         **{f"{name}_url": f"{base}?variant={name}" for name in ("thumb", "card", "view")},
     }
+    if photo.kind == "video":
+        data.update(
+            duration_ms=photo.duration_ms,
+            width=photo.width,
+            height=photo.height,
+            video_codec=photo.video_codec,
+            play_url=f"{base}?variant=play",
+        )
+    return data
 
 
 def _newest_first(query):
     return query.order_by(Photo.taken_date.desc(), Photo.created_at.desc(), Photo.id)
 
 
+def count_photos(db: Session, album_id: str) -> int:
+    return db.scalar(select(func.count(Photo.id)).where(Photo.album_id == album_id)) or 0
+
+
+def album_version(db: Session, album_id: str) -> str:
+    """相簿內容有增減就會不同：少了照片張數會變，換成別張則最新的建立時間會變。"""
+    count, newest = db.execute(
+        select(func.count(Photo.id), func.max(Photo.created_at)).where(Photo.album_id == album_id)
+    ).one()
+    return f"{count}-{newest.isoformat() if newest else ''}"
+
+
 def album_to_dict(db: Session, album: PhotoAlbum) -> dict[str, Any]:
-    count = db.scalar(select(func.count(Photo.id)).where(Photo.album_id == album.id)) or 0
+    count = count_photos(db, album.id)
     covers = db.scalars(
         _newest_first(select(Photo).where(Photo.album_id == album.id)).limit(COVER_COUNT)
     ).all()
@@ -113,49 +131,73 @@ def rename_album(db: Session, album_id: str, name: str) -> dict[str, Any]:
     return album_to_dict(db, album)
 
 
-def _remove_files(settings: Settings, rows: list[tuple[str, str]]) -> None:
-    """刪除照片原檔與縮圖；rows 為 (photo_id, storage_key)，檔案已不在也不算錯。"""
-    root = settings.media_dir.resolve()
-    for photo_id, key in rows:
-        remove_variants(settings, photo_id)
-        path = (settings.media_dir / key).resolve()
-        try:
-            path.relative_to(root)
-            path.unlink(missing_ok=True)
-        except (ValueError, OSError):
-            logger.warning("無法刪除照片檔案：%s", photo_id, exc_info=True)
+def _files(photos: Iterable[Photo]) -> list[tuple[str, str]]:
+    """(照片 ID, 檔案 key)：原檔，影片還有封面圖。"""
+    return [
+        (photo.id, key) for photo in photos for key in (photo.storage_key, photo.poster_key) if key
+    ]
 
 
-def delete_album(db: Session, settings: Settings, album_id: str) -> None:
-    album = get_album(db, album_id)
-    rows = [(photo.id, photo.storage_key) for photo in album.photos]
-    db.delete(album)
-    db.commit()
-    _remove_files(settings, rows)
-    try:
-        (settings.media_dir / "gallery" / album_id).rmdir()
-    except OSError:
-        pass
+def delete_album(
+    db: Session, settings: Settings, album_id: str, expected_version: str | None
+) -> None:
+    """刪除相簿與全部內容；expected_version 是使用者看過的內容版本，沒有提供或和現況不同就不刪。"""
+    with _write_lock:
+        album = get_album(db, album_id)
+        photos = db.scalars(select(Photo).where(Photo.album_id == album_id)).all()
+        if expected_version is None:  # 更新前就開著的舊頁面
+            raise DomainError("頁面已更新，請重新整理後再刪除相簿", 409, "album_changed")
+        if expected_version != album_version(db, album_id):
+            unit = "個項目" if any(photo.kind == "video" for photo in photos) else "張照片"
+            raise DomainError(
+                f"相簿內容剛才有變動，現在有 {len(photos)} {unit}，請重新確認",
+                409,
+                "album_changed",
+            )
+        mark_for_deletion(db, _files(photos))
+        db.delete(album)
+        db.commit()
+    purge_marked_files(db, settings)
 
 
 def page_photos(db: Session, album_id: str, limit: int, offset: int) -> dict[str, Any]:
     get_album(db, album_id)
     query = _newest_first(select(Photo).where(Photo.album_id == album_id)).limit(limit)
-    total = db.scalar(select(func.count(Photo.id)).where(Photo.album_id == album_id))
     return {
         "items": [photo_to_dict(photo) for photo in db.scalars(query.offset(offset)).all()],
-        "total": total or 0,
+        "total": count_photos(db, album_id),
+        "version": album_version(db, album_id),
     }
 
 
 def delete_photos(db: Session, settings: Settings, ids: list[str]) -> int:
-    photos = db.scalars(select(Photo).where(Photo.id.in_(set(ids)))).all()
-    rows = [(photo.id, photo.storage_key) for photo in photos]
-    for photo in photos:
-        db.delete(photo)
-    db.commit()
-    _remove_files(settings, rows)
-    return len(rows)
+    with _write_lock:
+        photos = db.scalars(select(Photo).where(Photo.id.in_(set(ids)))).all()
+        mark_for_deletion(db, _files(photos))
+        for photo in photos:
+            db.delete(photo)
+        db.commit()
+    purge_marked_files(db, settings)
+    return len(photos)
+
+
+def export_albums(db: Session) -> list[dict[str, Any]]:
+    """匯出用：每本相簿與全部照片的資料（不含圖片檔本身）。"""
+    albums = db.scalars(select(PhotoAlbum).order_by(PhotoAlbum.created_at, PhotoAlbum.id)).all()
+    return [
+        {
+            "id": album.id,
+            "name": album.name,
+            "created_at": album.created_at.isoformat(),
+            "photos": [
+                {**photo_to_dict(photo), "created_at": photo.created_at.isoformat()}
+                for photo in db.scalars(
+                    _newest_first(select(Photo).where(Photo.album_id == album.id))
+                )
+            ],
+        }
+        for album in albums
+    ]
 
 
 def get_photo(db: Session, photo_id: str) -> Photo:
@@ -165,116 +207,62 @@ def get_photo(db: Session, photo_id: str) -> Photo:
     return photo
 
 
-def _exif_date(image: Image.Image) -> date | None:
-    """讀拍攝日期（EXIF DateTimeOriginal，退而求其次用 DateTime）；讀不到回傳 None。"""
-    try:
-        exif = image.getexif()
-        raw = exif.get_ifd(ExifTags.IFD.Exif).get(ExifTags.Base.DateTimeOriginal)
-        raw = raw or exif.get(ExifTags.Base.DateTime)
-        if not raw:
-            return None
-        return datetime.strptime(str(raw).strip()[:19], "%Y:%m:%d %H:%M:%S").date()
-    except (ValueError, OSError, KeyError, AttributeError):
-        return None
-
-
-def _inspect_image(data: bytes, declared: str | None) -> tuple[date | None, str]:
-    """驗證圖片內容，回傳 EXIF 拍攝日期與圖片格式（MIME）；不改動圖片本身。"""
-    verify_image(data)
-    try:
-        # verify() 之後要重開才能讀 EXIF。
-        with Image.open(io.BytesIO(data)) as image:
-            taken = _exif_date(image)
-            sniffed = FORMAT_TO_TYPE.get(image.format or "")
-    except Exception as exc:
-        raise DomainError("圖片內容無法驗證", 422, "invalid_media") from exc
-    mime = declared if declared in ALLOWED_TYPES else sniffed
-    if mime is None:
-        raise DomainError("只接受 JPG、PNG 或 WebP 圖片", 422, "invalid_media_type")
-    return taken, mime
-
-
-async def read_upload(file: UploadFile) -> tuple[bytes, date | None, str]:
-    """驗證單張上傳圖片，回傳原始內容、EXIF 拍攝日期與圖片格式（MIME）。
-
-    圖片以原始位元組存檔，不重新編碼、不縮小。解碼驗證放到執行緒池，
-    同時有多張上傳時才不會互相卡住事件迴圈。
-    """
-    declared = file.content_type
-    if declared not in ALLOWED_TYPES and declared not in UNLABELED_TYPES:
-        raise DomainError("只接受 JPG、PNG 或 WebP 圖片", 422, "invalid_media_type")
-    data = await file.read()
-    taken, mime = await run_in_threadpool(_inspect_image, data, declared)
-    return data, taken, mime
-
-
-def _store_file(destination: Path, data: bytes) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_bytes(data)
-
-
-def _already_stored(db: Session, settings: Settings, photo: Photo) -> bool:
-    """同一相簿裡是否已經有內容完全相同的檔案（先比大小，再逐位元組比對）。"""
-    same_size = select(Photo.storage_key).where(
-        Photo.album_id == photo.album_id, Photo.size_bytes == photo.size_bytes
-    )
-    return has_identical_file(
-        settings.media_dir / photo.storage_key,
-        (settings.media_dir / key for key in db.scalars(same_size).all()),
-    )
-
-
-def _commit_new_photos(db: Session, settings: Settings, photos: list[Photo]) -> list[Photo]:
+def commit_new_photos(
+    db: Session, settings: Settings, album_id: str, photos: list[Photo]
+) -> list[Photo]:
     """寫入照片紀錄並回傳真正新增的那些；重複的檔案刪掉，不建立紀錄。"""
-    with _commit_lock:
-        added = []
-        for photo in photos:
-            if _already_stored(db, settings, photo):
-                (settings.media_dir / photo.storage_key).unlink()
-                continue
-            db.add(photo)
-            db.flush()
-            added.append(photo)
+
+    def stored_keys(size: int) -> list[str]:
+        same_size = select(Photo.storage_key).where(
+            Photo.album_id == album_id, Photo.size_bytes == size
+        )
+        return list(db.scalars(same_size))
+
+    with _write_lock:
+        # 上傳期間相簿可能已被刪除；刪除也用同一把鎖，這裡確認過就不會再消失。
+        _require_album(db, album_id)
+        added, repeated = split_identical(settings.media_dir, photos, stored_keys)
+        db.add_all(added)
         db.commit()
+    discard_files(settings.media_dir / key for _, key in _files(repeated))
     return added
+
+
+def _require_album(db: Session, album_id: str) -> None:
+    if not db.scalar(select(PhotoAlbum.id).where(PhotoAlbum.id == album_id)):
+        raise DomainError("找不到相簿", 404, "album_not_found")
 
 
 async def add_photos(
     db: Session, settings: Settings, album_id: str, files: list[UploadFile]
-) -> tuple[list[Photo], list[Path], int]:
+) -> tuple[list[Photo], int]:
     """寫入檔案並建立照片紀錄；任何一張失敗就整批還原。
 
-    回傳新增的照片、它們的原檔路徑，以及因為相簿裡已經有而略過的張數。
+    回傳新增的照片，以及因為相簿裡已經有而略過的張數。
     """
-    album = get_album(db, album_id)
     if len(files) > MAX_FILES_PER_UPLOAD:
         raise DomainError(f"一次最多上傳 {MAX_FILES_PER_UPLOAD} 張", 422, "too_many_files")
-    created: list[Path] = []
-    photos: list[Photo] = []
+    await run_in_threadpool(_require_album, db, album_id)
+    # 驗證和存檔可能要等很久，期間不占用資料庫連線。
+    await run_in_threadpool(db.rollback)
+    images = await store_images(settings, f"gallery/{album_id}", files)
+    photos = [
+        Photo(
+            id=image.id,
+            album_id=album_id,
+            storage_key=image.storage_key,
+            original_name=image.original_name,
+            mime_type=image.mime_type,
+            size_bytes=image.size_bytes,
+            taken_date=image.taken or date.today(),
+        )
+        for image in images
+    ]
     try:
-        for file in files:
-            data, taken, mime = await read_upload(file)
-            photo_id = str(uuid.uuid4())
-            storage_key = f"gallery/{album.id}/{photo_id}{ALLOWED_TYPES[mime]}"
-            destination = settings.media_dir / storage_key
-            created.append(destination)
-            await run_in_threadpool(_store_file, destination, data)
-            photos.append(
-                Photo(
-                    id=photo_id,
-                    album_id=album.id,
-                    storage_key=storage_key,
-                    original_name=Path(file.filename or "image").name,
-                    mime_type=mime,
-                    size_bytes=len(data),
-                    taken_date=taken or date.today(),
-                )
-            )
-        added = await run_in_threadpool(_commit_new_photos, db, settings, photos)
+        added = await run_in_threadpool(commit_new_photos, db, settings, album_id, photos)
     except Exception:
-        db.rollback()
-        for path in created:
-            path.unlink(missing_ok=True)
+        discard_files(image.path for image in images)
         raise
-    paths = [settings.media_dir / photo.storage_key for photo in added]
-    return added, paths, len(photos) - len(added)
+    for photo in added:
+        request_variants(settings, photo.id, settings.media_dir / photo.storage_key)
+    return added, len(photos) - len(added)

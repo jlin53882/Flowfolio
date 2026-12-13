@@ -83,6 +83,12 @@ tailscale funnel status
 .\scripts\windows\stop-public-funnel.ps1
 ```
 
+停止後健康監控不會自動重新公開，要恢復請再執行啟動腳本。結束碼 0 代表已向 Tailscale 確認入口不存在；查不到狀態時會失敗，不會假設已經停止。
+
+更換 `FLOWFOLIO_FUNNEL_PORT` 後重新執行啟動腳本，舊 port 的入口會自動關閉。腳本只更動「只有一個根路徑、而且正好轉送到 Flowfolio 本機 port」的入口，其他服務不受影響。和其他服務共用的入口要請你手動處理，腳本會停下來說明。
+
+Funnel 固定轉送到 `127.0.0.1`，所以公開時 `FLOWFOLIO_HOST` 請保持預設的 `127.0.0.1`。
+
 Funnel 是公開網際網路入口；Flowfolio 目前沒有登入驗證，請不要把含有私人工作、收入、作品或備份資料的正式資料庫直接暴露給不特定對象。若只需自己手機使用，請改用 Serve。
 
 ## 驗證
@@ -91,5 +97,5 @@ Funnel 是公開網際網路入口；Flowfolio 目前沒有登入驗證，請不
 .\scripts\windows\verify-deployment.ps1
 ```
 
-它會依 `.env` 檢查 loopback 健康端點、前端編譯輸出、資料目錄、資料庫版本與備份目錄；Tailscale 狀態若未安裝只會清楚標示未驗證，不會假稱完成。
+它會依 `.env` 檢查 loopback 健康端點、前端編譯輸出、資料目錄、資料庫版本是否最新、備份目錄能否寫入；任何一項失敗結束碼為 1。Tailscale 沒有安裝時只標示未驗證。
 

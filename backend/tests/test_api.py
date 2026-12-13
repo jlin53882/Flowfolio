@@ -266,10 +266,10 @@ def test_portfolio_media_keeps_upload_order(client):
     def upload(*names):
         # 內容要不同，否則會被當成重複圖片。
         files = [("files", (name, _png(name), "image/png")) for name in names]
-        return client.post(f"/api/v1/portfolio/{item_id}/media", files=files).json()["added"]
+        client.post(f"/api/v1/portfolio/{item_id}/media", files=files)
 
     upload("c.png", "a.png")
-    assert [row["original_name"] for row in upload("b.png", "d.png")] == ["b.png", "d.png"]
+    upload("b.png", "d.png")
     media = client.get(f"/api/v1/portfolio/{item_id}").json()["media"]
     assert [(row["original_name"], row["position"]) for row in media] == [
         ("c.png", 0),
@@ -357,6 +357,7 @@ def test_export_streams_the_same_structure(client):
         "goals",
         "quotes",
         "portfolio",
+        "albums",
     ]
 
 
@@ -389,10 +390,13 @@ def test_portfolio_identical_image_is_stored_once_per_work(client):
     )
     assert again.status_code == 201
     assert again.json()["skipped"] == 2
+    # 只回這次新增的；整件作品另外讀取。
     assert [row["original_name"] for row in again.json()["added"]] == ["b.png"]
     media = client.get(f"/api/v1/portfolio/{first}").json()["media"]
-    assert [row["original_name"] for row in media] == ["a.png", "b.png"]
-    assert [row["position"] for row in media] == [0, 1]
+    assert [(row["original_name"], row["position"]) for row in media] == [
+        ("a.png", 0),
+        ("b.png", 1),
+    ]
     assert len(list((get_settings().media_dir / first).iterdir())) == 2
     assert _add(client, other, ("a.png", _png("a"))).json()["skipped"] == 0
 
@@ -441,26 +445,11 @@ def test_images_wider_than_8000px_are_accepted_but_bombs_are_not(client, monkeyp
         assert response.json()["error"]["code"] == "media_dimensions"
 
 
-def test_thumbnail_decoding_is_limited_to_two_at_a_time(client, monkeypatch, tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
-    from time import sleep
-
+def test_only_one_very_large_image_is_decoded_at_a_time():
     from app.infrastructure import images
 
-    running, peak = [], []
-    real_open = Image.open
-
-    def slow_open(source, *args, **kwargs):
-        running.append(source)
-        peak.append(len(running))
-        sleep(0.05)
-        running.pop()
-        return real_open(source, *args, **kwargs)
-
-    source = tmp_path / "a.png"
-    source.write_bytes(_png("a"))
-    monkeypatch.setattr(images.Image, "open", slow_open)
-    with ThreadPoolExecutor(6) as pool:
-        names = [f"limit-{n}" for n in range(6)]
-        assert all(pool.map(lambda n: images.ensure_variants(get_settings(), n, source), names))
-    assert max(peak) <= images.DECODE_LIMIT
+    with images.decode_slot((100, 100)):
+        assert not images._large_decode.locked()
+    with images.decode_slot((10_000, 10_000)):
+        assert images._large_decode.locked()
+    assert not images._large_decode.locked()

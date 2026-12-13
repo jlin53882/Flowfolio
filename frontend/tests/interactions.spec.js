@@ -139,7 +139,7 @@ test("作品相簿內頁可以返回、直接上傳照片與刪除作品", async
   const uploads = [];
   await page.route("**/api/v1/portfolio/multi/media", async (route) => {
     uploads.push(route.request().url());
-    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ added: [], skipped: 1 }) });
+    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ id: "multi", added: [], skipped: 1 }) });
   });
   await page.goto("/#/portfolio");
   await page.getByRole("button", { name: /開啟作品「活動攝影_桃園圖書總館」/ }).click();
@@ -168,7 +168,7 @@ test("沒有圖片的作品提示可編輯補圖，編輯時可追加圖片", as
   await page.route("**/api/v1/portfolio/empty**", async (route) => {
     const request = route.request();
     if (request.method() === "PATCH") await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(emptyWork) });
-    else if (request.method() === "POST") { uploads.push(request.url()); await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ added: [], skipped: 1 }) }); }
+    else if (request.method() === "POST") { uploads.push(request.url()); await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ id: "empty", added: [], skipped: 1 }) }); }
     else await route.fallback();
   });
   await page.goto("/#/portfolio");
@@ -238,8 +238,9 @@ test("作品建立後圖片上傳失敗：改為編輯模式保留錯誤，重�
   await expect(page.getByRole("button", { name: "儲存作品資訊", exact: true })).toBeVisible();
   await page.locator('[name="files"]').setInputFiles({ name: "b.png", mimeType: "image/png", buffer: Buffer.from("x") });
   await page.getByRole("button", { name: "儲存作品資訊", exact: true }).click();
-  await expect.poll(() => calls.length).toBe(4);
-  expect(calls).toEqual(["POST /api/v1/portfolio", "POST /api/v1/portfolio/half/media", "PATCH /api/v1/portfolio/half", "POST /api/v1/portfolio/half/media"]);
+  await expect.poll(() => calls.length).toBe(3);
+  // 文字沒有改，只補圖片，不送出修改。
+  expect(calls).toEqual(["POST /api/v1/portfolio", "POST /api/v1/portfolio/half/media", "POST /api/v1/portfolio/half/media"]);
 });
 
 test("作品集只使用日期不顯示時間", async ({ page }) => {
@@ -282,9 +283,10 @@ test("編輯整月工作紀錄可以保留 0 日並正常送出", async ({ page 
   const day = page.getByLabel("日（選填）", { exact: true });
   await expect(day).toHaveValue("0");
   await expect(day).toHaveAttribute("min", "0");
+  await page.locator('[name="month"]').fill("2025-08");
   await page.getByRole("button", { name: "儲存修改", exact: true }).click();
   await expect.poll(() => requests.length).toBe(1);
-  expect(requests[0].postDataJSON().day).toBe(0);
+  expect(requests[0].postDataJSON()).toEqual({ date: "2025-08-01", month: "2025-08", day: 0 });
 });
 
 test("已移除的報價舊路由會回到總覽", async ({ page }) => {
@@ -643,7 +645,7 @@ test("圖片在背景上傳，期間可切換頁面", async ({ page }) => {
   });
   await page.route("**/api/v1/portfolio/bg/media", async (route) => {
     await new Promise((resolve) => { release = resolve; });
-    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ added: [], skipped: 0 }) });
+    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ id: "bg", added: [{ id: "m1", original_name: "a.png", url: "data:," }], skipped: 0 }) });
   });
   await page.goto("/#/portfolio");
   await page.getByRole("button", { name: "＋ 新增作品" }).click();

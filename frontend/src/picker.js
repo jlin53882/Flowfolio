@@ -1,6 +1,7 @@
 // 選圖預覽格（已上傳過的標 ✓、有問題的標 !）與上傳失敗清單。畫面工具由 main.js 傳入（h）。
 // 縮圖只有捲到附近時才建立 object URL，捲走或關閉就收回，幾百張也不會一次全部解碼。
 import { fileKey, splitFiles } from "./uploads.js";
+import { isVideoFile } from "./video-upload.js";
 
 function thumbnails(root) {
   const files = new Map();
@@ -113,7 +114,7 @@ export function showFailures({ el, button }, { key, title, failed, succeeded = [
   const thumbs = thumbnails(list);
   const panel = el("section", { className: "failure-report", "aria-label": `${title} 沒有上傳成功的照片` });
   const close = () => { thumbs.destroy(); panel.remove(); reports.delete(key); };
-  panel.append(el("div", { className: "failure-title" }, [el("strong", { text: `${title}：${items.length} 張沒有上傳成功` }), button("關閉", "button secondary small", close)]), list);
+  panel.append(el("div", { className: "failure-title" }, [el("strong", { text: `${title}：${items.length} ${items.some(({ file }) => isVideoFile(file)) ? "個" : "張"}沒有上傳成功` }), button("關閉", "button secondary small", close)]), list);
   items.forEach(({ name, reason, file }) => {
     const thumb = el("span", { className: "failure-thumb" }, [el("img", { alt: "", decoding: "async" }), el("span", { className: "picker-badge bad", "aria-hidden": "true", text: "!" })]);
     list.append(el("li", {}, [thumb, el("span", { className: "failure-text" }, [el("strong", { text: name }), el("small", { text: reason })])]));

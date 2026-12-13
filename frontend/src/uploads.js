@@ -1,6 +1,8 @@
 // 照片庫和作品集共用的上傳流程：挑掉不合格的、重試、跳過、計數、進度、結束訊息、上傳中狀態。
 // 一張一個請求；圖片一律以原檔上傳，不在瀏覽器端壓縮或縮小。
+// 照片庫另外收影片：影片走分段上傳（video-upload.js），一次一支；作品集只收照片。
 import { upload } from "./api/client.js";
+import { isVideoFile, sendVideo } from "./video-upload.js";
 
 export const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
 export const UPLOADING_TEXT = "圖片上傳中…";
@@ -9,7 +11,8 @@ const RETRIES = 2;
 const FILE_REJECTED = [413, 422];
 
 // 正在上傳的相簿／作品。放在模組層級，切換頁面再回來仍查得到。
-const active = new Set();
+const active = new Map(); // key → 每個進行中批次的狀態文字
+export const uploadingText = (key) => active.get(key)?.at(-1);
 export const isUploading = (key) => active.has(key);
 
 const queues = new Map();
@@ -19,13 +22,22 @@ export const fileKey = (name, size) => `${name}/${size}`;
 const lastFailed = new Map();
 export const failedBefore = (key) => lastFailed.get(key);
 
+const gigabytes = (bytes) => `${Number((bytes / 1024 ** 3).toFixed(1))} GB`;
+
 // 送出前就能判斷的不合格檔案（和後端限制一致）。
-export function splitFiles(picked) {
+// video 有給才收影片：{ albumId, allowed（目前連線能不能傳）, maxBytes }。
+export function splitFiles(picked, video) {
   const files = [];
   const invalid = [];
+  const reject = (file, reason) => invalid.push({ file, name: file.name, reason, video: isVideoFile(file) });
   picked.forEach((file) => {
     if (PHOTO_TYPES.includes(file.type)) files.push(file);
-    else invalid.push({ file, name: file.name, reason: "不是 JPG、PNG 或 WebP 圖片（手機的 HEIC 格式需先轉成 JPG）" });
+    else if (video && isVideoFile(file)) {
+      if (!video.allowed) reject(file, "要開啟 Tailscale 才能上傳影片（照片不受影響）");
+      else if (file.size > video.maxBytes) reject(file, `超過單支上限 ${gigabytes(video.maxBytes)}`);
+      else files.push(file);
+    } else if (video) reject(file, "不是 JPG、PNG、WebP 圖片或 MP4、MOV 影片（手機的 HEIC 格式需先轉成 JPG）");
+    else reject(file, "不是 JPG、PNG 或 WebP 圖片（手機的 HEIC 格式需先轉成 JPG）");
   });
   return { files, invalid };
 }
@@ -47,21 +59,43 @@ async function send(url, file, onProgress) {
   }
 }
 
-function summarize({ done, skipped, rejected, failure }, noun, formatError) {
-  const already = skipped ? `，${skipped} 張${noun}裡已經有了` : "";
-  if (failure) return { kind: "error", message: done ? `已上傳 ${done} 張，其餘沒有成功：${formatError(failure)}` : `照片沒有上傳成功：${formatError(failure)}` };
-  if (rejected.length) return { kind: "error", message: `已上傳 ${done} 張${already}，${rejected.length} 張沒有成功（${rejected[0].name}：${rejected[0].reason}）` };
-  return { kind: undefined, message: done ? `已上傳 ${done} 張照片${already}` : `這 ${skipped} 張${noun}裡都已經有了` };
+// 「3 張照片、1 支影片」這類數量文字；只有一種時用那一種的量詞。
+function amount(photos, videos) {
+  if (!videos) return `${photos} 張`;
+  return photos ? `${photos} 張照片、${videos} 支影片` : `${videos} 支影片`;
+}
+
+function summarize({ done, skipped, confirmed, videos, rejected, failure, cancelled, unsure }, noun, formatError) {
+  const doneAll = done + videos.done;
+  const skippedAll = skipped + videos.skipped;
+  const uploaded = amount(done, videos.done);
+  const already = skippedAll ? `，${skippedAll} ${videos.skipped ? "個" : "張"}${noun}裡已經有了` : "";
+  const retried = confirmed ? `，${confirmed} 張重試後確認已在${noun}裡` : "";
+  const unit = videos.done || rejected.some((item) => item.video) ? "個" : "張";
+  const refused = rejected.length ? `，${rejected.length} ${unit}沒有成功（${rejected[0].name}：${rejected[0].reason}）` : "";
+  const details = `${already}${retried}${refused}`;
+  const stopped = failure ? `，其餘沒有成功：${formatError(failure)}` : "";
+  const kind = failure || refused ? "error" : undefined;
+  if (unsure) return { kind: "error", message: `「${unsure}」不確定有沒有存入，請重新整理${noun}查看${doneAll ? `；已上傳 ${uploaded}` : ""}${details}${stopped}` };
+  if (cancelled) return { kind, message: `已取消影片上傳${doneAll ? `；已上傳 ${uploaded}` : ""}${details}${stopped}` };
+  if (failure && !doneAll && !details) return { kind, message: `照片沒有上傳成功：${formatError(failure)}` };
+  if (kind) return { kind, message: `已上傳 ${uploaded}${details}${stopped}` };
+  if (skippedAll && !doneAll && !confirmed) {
+    if (skippedAll === 1 && videos.skipped) return { kind, message: `這支影片${noun}裡已經有了` };
+    return { kind, message: `這 ${skippedAll} ${videos.skipped ? "個" : "張"}${noun}裡都已經有了` };
+  }
+  return { kind, message: `已上傳 ${videos.done ? uploaded : `${done} 張照片`}${details}` };
 }
 
 /**
- * 上傳一批照片並顯示進度與結果。
- * key 用來查詢上傳中狀態；parallel 是同時傳幾張（要保留順序時給 1）；noun 是「相簿」或「作品」。
- * onResult 收到每一張成功的回應；onChange(finished) 在開始和結束時各呼叫一次，用來重畫畫面。
- * helpers 由 main.js 提供：uploadProgress、toast、formatError、track、showFailures。
+ * 上傳一批照片（照片庫另可含影片）並顯示進度與結果。
+ * key 用來查詢上傳中狀態；parallel 是同時傳幾張照片（要保留順序時給 1）；noun 是「相簿」或「作品」。
+ * onResult 收到每一個成功的回應；onChange(finished) 在開始和結束時各呼叫一次，用來重畫畫面。
+ * helpers 由 main.js 提供：uploadProgress、toast、formatError、track、showFailures。video 見 splitFiles。
  */
 export function uploadBatch(options) {
-  // 同一個相簿／作品一次只跑一批：後來的排在後面，順序和「上傳中」狀態才不會亂。
+  // 要保留順序的上傳（作品集）同一件一次只跑一批；照片庫可同時多批，影片才不會擋住照片。
+  if (options.parallel > 1) return runBatch(options);
   const previous = queues.get(options.key);
   const current = previous ? previous.then(() => runBatch(options)) : runBatch(options);
   const settled = current.catch(() => {}).then(() => { if (queues.get(options.key) === settled) queues.delete(options.key); });
@@ -69,9 +103,9 @@ export function uploadBatch(options) {
   return current;
 }
 
-async function runBatch({ key, url, picked, parallel, title, noun, helpers, onResult, onChange }) {
+async function runBatch({ key, url, picked, parallel, title, noun, helpers, onResult, onChange, video }) {
   const { uploadProgress, toast, formatError, track } = helpers;
-  const { files, invalid } = splitFiles(picked);
+  const { files, invalid } = splitFiles(picked, video);
   // 沒成功的每一張（不合格、伺服器拒絕、整批中斷、還沒送出）都要能在清單上看到。
   const report = (failed, succeeded) => {
     const known = lastFailed.get(key) || new Set();
@@ -83,32 +117,56 @@ async function runBatch({ key, url, picked, parallel, title, noun, helpers, onRe
   };
   if (!files.length) {
     if (invalid.length) { toast(invalidMessage(invalid[0]), "error"); report(invalid, []); }
-    return { blocked: true, done: 0, skipped: 0 };
+    return { blocked: true };
   }
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0) || 1;
   const sentBytes = files.map(() => 0);
   const rejected = [...invalid];
   const interrupted = [];
   const succeeded = [];
+  const photoQueue = files.map((_, index) => index).filter((index) => !isVideoFile(files[index]));
+  const videoQueue = files.map((_, index) => index).filter((index) => isVideoFile(files[index]));
+  const videoCount = videoQueue.length;
+  const videos = { done: 0, skipped: 0 };
+  const controller = new AbortController();
   let done = 0;
   let skipped = 0;
+  let confirmed = 0;
   let finished = 0;
-  let next = 0;
+  let waiting = false;
+  let cancelled = false;
+  let unsure = ""; // 取消時影片可能已經存入、又問不到伺服器
   let failure = null;
 
-  active.add(key);
-  const progress = uploadProgress(`${title}（${files.length} 張）`, totalBytes);
-  const refresh = () => progress.update(sentBytes.reduce((sum, value) => sum + value, 0) / totalBytes, `已完成 ${finished}／${files.length} 張`);
-  async function worker() {
+  const status = videoCount ? "上傳中…" : UPLOADING_TEXT;
+  active.set(key, [...(active.get(key) || []), status]);
+  const label = videoCount ? amount(photoQueue.length, videoCount) : `${files.length} 張`;
+  const progress = uploadProgress(`${title}（${label}）`, totalBytes);
+  const refresh = () => {
+    const fraction = sentBytes.reduce((sum, value) => sum + value, 0) / totalBytes;
+    const note = waiting
+      ? `連線中斷。網路恢復後從 ${Math.floor(fraction * 100)}% 繼續，請不要關閉這個頁面。`
+      : `已完成 ${finished}／${files.length} ${videoCount ? "個" : "張"}`;
+    progress.update(fraction, note, waiting);
+  };
+  const removeCancel = videoCount ? progress.addCancel("取消影片", () => controller.abort()) : null;
+  const complete = (index) => {
+    finished += 1;
+    sentBytes[index] = files[index].size;
+    refresh();
+  };
+
+  async function photoWorker() {
     // 整批性的錯誤（斷線、找不到、伺服器故障）就不再開始新的，已經在傳的讓它傳完。
-    while (!failure && next < files.length) {
-      const index = next++;
+    while (!failure && photoQueue.length) {
+      const index = photoQueue.shift();
       const file = files[index];
       try {
         const { result, retried } = await send(url, file, (fraction) => { sentBytes[index] = fraction * file.size; refresh(); });
-        // 重試才發現「已經有了」，代表是前一次其實傳成功了。
-        if (result.skipped && !retried) skipped += 1;
-        else done += 1;
+        // 重試才發現「已經有了」：可能是前一次其實傳成功，也可能本來就有，無法分辨，所以分開算。
+        if (!result.skipped) done += 1;
+        else if (retried) confirmed += 1;
+        else skipped += 1;
         succeeded.push(file);
         onResult?.(result);
       } catch (error) {
@@ -116,24 +174,51 @@ async function runBatch({ key, url, picked, parallel, title, noun, helpers, onRe
         if (!FILE_REJECTED.includes(error?.status)) { failure = failure || error; interrupted.push(item); continue; }
         rejected.push(item);
       }
-      finished += 1;
-      sentBytes[index] = file.size;
-      refresh();
+      complete(index);
     }
+  }
+
+  // 影片一次一支；某一支失敗不影響其他檔案。
+  async function videoWorker() {
+    while (!cancelled && videoQueue.length) {
+      const index = videoQueue.shift();
+      const file = files[index];
+      try {
+        const result = await sendVideo(video.albumId, file, {
+          signal: controller.signal,
+          onProgress: (fraction) => { sentBytes[index] = fraction * file.size; refresh(); },
+          onWaiting: (value) => { if (waiting !== value) { waiting = value; refresh(); } },
+        });
+        if (result.skipped) videos.skipped += 1;
+        else videos.done += 1;
+        succeeded.push(file);
+        onResult?.(result);
+      } catch (error) {
+        waiting = false;
+        if (error?.cause === "unconfirmed") unsure = file.name;
+        if (controller.signal.aborted) { cancelled = true; files.forEach((item, at) => { if (isVideoFile(item)) sentBytes[at] = item.size; }); refresh(); break; }
+        rejected.push({ file, name: file.name, reason: error?.status ? formatError(error) : "連線中斷太久", video: true });
+      }
+      complete(index);
+    }
+    removeCancel?.();
   }
 
   try {
     await track(async () => {
       refresh();
       onChange?.(false);
-      await Promise.all(Array.from({ length: Math.min(parallel, files.length) }, worker));
+      const photoWorkers = Array.from({ length: Math.min(parallel, photoQueue.length) }, photoWorker);
+      await Promise.all([...photoWorkers, videoCount ? videoWorker() : null]);
     });
   } finally {
     progress.close();
-    active.delete(key);
+    const others = active.get(key);
+    others.splice(others.indexOf(status), 1);
+    if (!others.length) active.delete(key);
   }
-  const unsent = files.slice(next).map((file) => ({ file, name: file.name, reason: "尚未送出（上傳中途停止）" }));
-  const outcome = { done, skipped, rejected, failure, blocked: false };
+  const unsent = photoQueue.map((index) => ({ file: files[index], name: files[index].name, reason: "尚未送出（上傳中途停止）" }));
+  const outcome = { done, skipped, confirmed, videos, rejected, failure, cancelled, unsure, blocked: false };
   const { message, kind } = summarize(outcome, noun, formatError);
   toast(message, kind);
   report([...rejected, ...interrupted, ...unsent], succeeded);

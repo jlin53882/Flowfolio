@@ -9,9 +9,12 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
+from fastapi import UploadFile
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from .core.config import Settings
 from .core.errors import DomainError
 from .db.models import (
     AppSetting,
@@ -33,7 +36,15 @@ from .domain.pricing import (
     quantity_from_milliunits,
     quantity_to_milliunits,
 )
-from .infrastructure.files import has_identical_file
+from .gallery import export_albums
+from .infrastructure.files import (
+    discard_files,
+    mark_for_deletion,
+    purge_marked_files,
+    split_identical,
+)
+from .infrastructure.images import request_variants
+from .infrastructure.uploads import store_images
 from .schemas import (
     GoalCreate,
     GoalPatch,
@@ -275,6 +286,11 @@ def get_work(db: Session, item_id: str) -> WorkRecord:
     return item
 
 
+def _require_quote(db: Session, quote_id: str | None) -> None:
+    if quote_id is not None and not db.get(Quote, quote_id):
+        raise DomainError("找不到報價單", 422, "quote_not_found")
+
+
 def create_work(db: Session, payload: WorkCreate) -> dict[str, Any]:
     if payload.month:
         record_date, record_day = _work_date_from_month(payload.month, payload.day)
@@ -283,6 +299,7 @@ def create_work(db: Session, payload: WorkCreate) -> dict[str, Any]:
         record_date = payload.date
         record_month = record_date.strftime("%Y-%m")
         record_day = record_date.day
+    _require_quote(db, payload.quote_id)
     item = WorkRecord(
         date=record_date,
         record_month=record_month,
@@ -315,9 +332,9 @@ def update_work(db: Session, item_id: str, payload: WorkPatch) -> dict[str, Any]
         item.date = data["date"]
         item.record_month = item.date.strftime("%Y-%m")
         item.record_day = item.date.day
-    if "name" in data:
+    if "name" in data and data["name"] is not None:
         item.name = data["name"].strip()
-    if "type" in data:
+    if "type" in data and data["type"] is not None:
         item.work_type = data["type"].strip()
     if "income" in data and data["income"] is not None:
         item.income_minor = money_to_minor(data["income"], "收入")
@@ -326,6 +343,7 @@ def update_work(db: Session, item_id: str, payload: WorkPatch) -> dict[str, Any]
     if "notes" in data and data["notes"] is not None:
         item.notes = data["notes"].strip()
     if "quote_id" in data:
+        _require_quote(db, data["quote_id"])
         item.quote_id = data["quote_id"]
     if "completed" in data and data["completed"] is not None:
         item.completed = data["completed"]
@@ -354,9 +372,7 @@ def _todos_query(on_date: date | None) -> Select:
     return query
 
 
-def page_todos(
-    db: Session, limit: int, offset: int, on_date: date | None = None
-) -> dict[str, Any]:
+def page_todos(db: Session, limit: int, offset: int, on_date: date | None = None) -> dict[str, Any]:
     count = select(func.count(Todo.id))
     if on_date:
         count = count.where(Todo.date == on_date)
@@ -388,7 +404,7 @@ def create_todo(db: Session, payload: TodoCreate) -> dict[str, Any]:
 def update_todo(db: Session, item_id: str, payload: TodoPatch) -> dict[str, Any]:
     item = get_todo(db, item_id)
     data = payload.model_dump(exclude_unset=True)
-    if "date" in data:
+    if "date" in data and data["date"] is not None:
         item.date = data["date"]
     if "time" in data:
         item.time = parse_time(data["time"])
@@ -556,9 +572,7 @@ def _goals_query(status: str | None) -> Select:
     return query.where(Goal.status == status) if status else query
 
 
-def page_goals(
-    db: Session, limit: int, offset: int, status: str | None = None
-) -> dict[str, Any]:
+def page_goals(db: Session, limit: int, offset: int, status: str | None = None) -> dict[str, Any]:
     count = select(func.count(Goal.id))
     if status:
         count = count.where(Goal.status == status)
@@ -622,9 +636,7 @@ def update_goal(db: Session, item_id: str, payload: GoalPatch) -> dict[str, Any]
     return goal_to_dict(item)
 
 
-def update_goal_progress(
-    db: Session, item_id: str, payload: GoalProgressCreate
-) -> dict[str, Any]:
+def update_goal_progress(db: Session, item_id: str, payload: GoalProgressCreate) -> dict[str, Any]:
     item = get_goal(db, item_id)
     item.current_value = payload.current_value
     _refresh_goal_status(item)
@@ -791,11 +803,16 @@ def get_portfolio(db: Session, item_id: str) -> PortfolioItem:
     return item
 
 
-# 查重、排序值、寫入一次做完：同時上傳不會重號，斷線重試也不會存成兩張。
+# 圖片紀錄的新增與刪除一次只做一個：排序不重號、斷線重試不會存成兩張、刪作品時不漏掉剛傳完的圖。
 _media_lock = threading.Lock()
 
 
-def add_unique_media(
+def _require_portfolio(db: Session, item_id: str) -> None:
+    if not db.scalar(select(PortfolioItem.id).where(PortfolioItem.id == item_id)):
+        raise DomainError("找不到作品", 404, "portfolio_not_found")
+
+
+def _commit_new_media(
     db: Session, media_dir: Path, item_id: str, rows: list[PortfolioMedia]
 ) -> list[PortfolioMedia]:
     """依序把圖片接在作品後面，回傳真正新增的那些；同一件作品裡內容相同的檔案刪掉不建紀錄。
@@ -803,25 +820,53 @@ def add_unique_media(
     作品集沒有刪除單張圖片的功能，所以重複的必須在寫入前擋下。
     """
     mine = PortfolioMedia.portfolio_item_id == item_id
+
+    def stored_keys(size: int) -> list[str]:
+        same_size = select(PortfolioMedia.storage_key).where(
+            mine, PortfolioMedia.size_bytes == size
+        )
+        return list(db.scalars(same_size))
+
     with _media_lock:
+        _require_portfolio(db, item_id)
+        added, repeated = split_identical(media_dir, rows, stored_keys)
         last = db.scalar(select(func.max(PortfolioMedia.position)).where(mine))
-        position = 0 if last is None else last + 1
-        added = []
-        for row in rows:
-            same_size = select(PortfolioMedia.storage_key).where(
-                mine, PortfolioMedia.size_bytes == row.size_bytes
-            )
-            new_file = media_dir / row.storage_key
-            if has_identical_file(new_file, (media_dir / key for key in db.scalars(same_size))):
-                new_file.unlink()
-                continue
+        for position, row in enumerate(added, 0 if last is None else last + 1):
             row.position = position
-            position += 1
-            db.add(row)
-            db.flush()
-            added.append(row)
+        db.add_all(added)
         db.commit()
+    discard_files(media_dir / row.storage_key for row in repeated)
     return added
+
+
+async def add_media(
+    db: Session, settings: Settings, item_id: str, files: list[UploadFile]
+) -> tuple[list[PortfolioMedia], int]:
+    """存下作品圖片；任何一張失敗就整批還原。回傳新增的圖片與略過的重複張數。"""
+    await run_in_threadpool(_require_portfolio, db, item_id)
+    # 驗證和存檔可能要等很久，期間不占用資料庫連線。
+    await run_in_threadpool(db.rollback)
+    images = await store_images(settings, item_id, files)
+    rows = [
+        PortfolioMedia(
+            id=image.id,
+            portfolio_item_id=item_id,
+            storage_key=image.storage_key,
+            original_name=image.original_name,
+            mime_type=image.mime_type,
+            size_bytes=image.size_bytes,
+            missing=False,
+        )
+        for image in images
+    ]
+    try:
+        added = await run_in_threadpool(_commit_new_media, db, settings.media_dir, item_id, rows)
+    except Exception:
+        discard_files(image.path for image in images)
+        raise
+    for media in added:
+        request_variants(settings, media.id, settings.media_dir / media.storage_key)
+    return added, len(rows) - len(added)
 
 
 def create_portfolio(db: Session, payload: PortfolioCreate) -> dict[str, Any]:
@@ -840,7 +885,7 @@ def create_portfolio(db: Session, payload: PortfolioCreate) -> dict[str, Any]:
 def update_portfolio(db: Session, item_id: str, payload: PortfolioPatch) -> dict[str, Any]:
     item = get_portfolio(db, item_id)
     data = payload.model_dump(exclude_unset=True)
-    if "date" in data:
+    if "date" in data and data["date"] is not None:
         item.date = data["date"]
     if "time" in data:
         item.time = parse_time(data["time"])
@@ -851,12 +896,13 @@ def update_portfolio(db: Session, item_id: str, payload: PortfolioPatch) -> dict
     return portfolio_to_dict(get_portfolio(db, item.id))
 
 
-def delete_portfolio(db: Session, item_id: str) -> list[str]:
-    item = get_portfolio(db, item_id)
-    storage_keys = [media.storage_key for media in item.media]
-    db.delete(item)
-    db.commit()
-    return storage_keys
+def delete_portfolio(db: Session, settings: Settings, item_id: str) -> None:
+    with _media_lock:
+        item = get_portfolio(db, item_id)
+        mark_for_deletion(db, [(media.id, media.storage_key) for media in item.media])
+        db.delete(item)
+        db.commit()
+    purge_marked_files(db, settings)
 
 
 def get_media(db: Session, media_id: str) -> PortfolioMedia:
@@ -980,13 +1026,20 @@ def analytics(db: Session, months: int = 6) -> list[dict[str, Any]]:
     )
 
 
+def _export_goals(db: Session) -> list[dict[str, Any]]:
+    """匯出用：附上完整的進度紀錄（清單 API 只給最近幾筆）。"""
+    query = _goals_query(None).options(selectinload(Goal.progress_logs))
+    return [goal_to_dict(item, item.progress_logs) for item in db.scalars(query).all()]
+
+
 EXPORT_SECTIONS = (
     ("works", list_works),
     ("todos", list_todos),
     ("practice", list_practice),
-    ("goals", list_goals),
+    ("goals", _export_goals),
     ("quotes", list_quotes),
     ("portfolio", list_portfolio),
+    ("albums", export_albums),
 )
 
 
@@ -999,7 +1052,7 @@ def iter_export_json(db: Session) -> Iterator[str]:
         yield f',\n  "{name}": ['
         for index, row in enumerate(rows):
             body = json.dumps(row, ensure_ascii=False, indent=2).replace("\n", "\n    ")
-            yield f'{"," if index else ""}\n    {body}'
+            yield f"{',' if index else ''}\n    {body}"
         yield "\n  ]" if rows else "]"
     yield "\n}"
 

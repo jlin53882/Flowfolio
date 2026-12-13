@@ -88,7 +88,7 @@ test("側欄有照片庫，相簿格顯示名稱與張數", async ({ page }) => 
   const album = page.getByRole("button", { name: /開啟相簿「日常」/ });
   await expect(album).toContainText("3 個項目");
   await expect(album.locator("img")).toHaveCount(3);
-  await expect(page.locator(".gallery-summary")).toHaveText("共 1 個相簿、3 張照片");
+  await expect(page.locator(".gallery-summary")).toHaveText("共 1 個相簿、3 個項目");
 });
 
 test("沒有相簿時顯示空狀態並可新增相簿，新增後直接進入該相簿", async ({ page }) => {
@@ -242,7 +242,7 @@ test("選取模式可整天全選並刪除，取消確認則不刪", async ({ pa
   // 選取模式下點照片是勾選，不會開大圖。
   await page.locator(".gallery-photo").nth(2).click();
   await expect(page.locator(".image-dialog")).toHaveCount(0);
-  await page.getByRole("button", { name: "選取2020年10月12日 週一的全部照片" }).click();
+  await page.getByRole("button", { name: "選取2020年10月12日 週一的全部項目" }).click();
   await expect(page.locator(".gallery-selection")).toContainText("已選 3 張");
 
   page.once("dialog", (dialog) => dialog.dismiss());

@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 
 from app.core.config import get_settings
+from app.db.models import AppSetting
+from app.db.session import get_engine
+from app.infrastructure.files import PENDING_DELETE, adopt_old_markers, purge_marked_files
 from PIL import Image
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 
 def png(color="#0f766e", size=(12, 12)) -> bytes:
@@ -21,10 +27,60 @@ def jpeg_with_date(stamp: str, color="#aa5500") -> bytes:
     return stream.getvalue()
 
 
+def test_files_in_use_are_deleted_later(client, monkeypatch):
+    # Windows 上有人正在下載或播放時刪不掉：記下來，放開後重試。
+    album = make_album(client)
+    photo = upload(client, album["id"], ("a.png", png(), "image/png")).json()["added"][0]
+    stored = next((get_settings().media_dir / "gallery" / album["id"]).iterdir())
+    real_unlink = Path.unlink
+
+    def busy(path, *args, **kwargs):
+        if path.name == stored.name:
+            raise PermissionError("in use")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", busy)
+    removed = client.post("/api/v1/gallery/photos/delete", json={"ids": [photo["id"]]})
+    assert removed.json() == {"deleted": 1}
+    assert stored.is_file() and len(purge_and_list()) == 1
+
+    monkeypatch.undo()
+    assert purge_and_list() == [] and not stored.exists()
+
+
+def purge_and_list() -> list[str]:
+    with Session(get_engine()) as db:
+        purge_marked_files(db, get_settings())
+        keys = select(AppSetting.key).where(AppSetting.key.startswith(PENDING_DELETE))
+        return list(db.scalars(keys))
+
+
+def test_markers_from_the_previous_version_are_adopted(client):
+    # 上一版把待刪檔案記在 pending-delete/；升級後要接著清，不能變成沒人管的檔案。
+    settings = get_settings()
+    key = "gallery/old-album/old-photo.poster.jpg"
+    leftover = settings.media_dir / key
+    leftover.parent.mkdir(parents=True)
+    leftover.write_bytes(b"x")
+    folder = settings.resolved_data_dir / "pending-delete"
+    folder.mkdir()
+    (folder / "marker").write_text(key, encoding="utf-8")
+    with Session(get_engine()) as db:
+        adopt_old_markers(db, settings)
+    assert not folder.exists()
+    assert purge_and_list() == [] and not leftover.exists()
+
+
 def make_album(client, name="日常"):
     created = client.post("/api/v1/gallery/albums", json={"name": name})
     assert created.status_code == 201
     return created.json()
+
+
+def remove_album(client, album_id: str):
+    path = f"/api/v1/gallery/albums/{album_id}"
+    seen = client.get(f"{path}/photos").json()["version"]
+    return client.delete(path, params={"expected_version": seen})
 
 
 def upload(client, album_id, *files):
@@ -52,7 +108,7 @@ def test_album_crud_and_unique_name(client):
     assert client.patch("/api/v1/gallery/albums/missing", json={"name": "x"}).status_code == 404
 
     assert [row["name"] for row in client.get("/api/v1/gallery/albums").json()] == ["美食", "旅行"]
-    assert client.delete(f"/api/v1/gallery/albums/{other['id']}").status_code == 204
+    assert remove_album(client, other["id"]).status_code == 204
     assert [row["name"] for row in client.get("/api/v1/gallery/albums").json()] == ["美食"]
 
 
@@ -174,7 +230,7 @@ def test_delete_album_removes_all_photos_and_files(client):
         client, album["id"], ("a.png", png(), "image/png"), ("b.png", png("#fff"), "image/png")
     ).json()["added"]
     client.get(added[0]["thumb_url"])
-    assert client.delete(f"/api/v1/gallery/albums/{album['id']}").status_code == 204
+    assert remove_album(client, album["id"]).status_code == 204
     settings = get_settings()
     assert not list((settings.media_dir / "gallery").rglob("*.png"))
     assert not list(settings.thumbnail_dir.glob("*.webp"))
@@ -319,7 +375,8 @@ def test_concurrent_identical_uploads_store_one(client):
 def test_missing_stored_file_does_not_break_upload(client):
     """比對時舊檔案不在了（遺失或剛好被刪）：照常存新的。"""
     album = make_album(client)
-    upload(client, album["id"], ("a.png", png(), "image/png"))
+    photo = upload(client, album["id"], ("a.png", png(), "image/png")).json()["added"][0]
+    client.get(photo["thumb_url"])  # 等縮圖做完，檔案才沒有被開啟
     media = get_settings().media_dir / "gallery" / album["id"]
     next(media.iterdir()).unlink()
     again = upload(client, album["id"], ("a.png", png(), "image/png"))

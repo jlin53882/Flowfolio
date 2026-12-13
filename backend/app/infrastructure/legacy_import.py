@@ -3,16 +3,18 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from collections import Counter
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ..core.config import Settings
+from ..core.errors import DomainError
 from ..db.models import (
     LegacyImportItem,
     LegacyImportRun,
@@ -23,7 +25,11 @@ from ..db.models import (
     WorkRecord,
 )
 from ..domain.pricing import money_to_minor
+from ..schemas import MAX_HOURS, MAX_INCOME
 from ..services import parse_time
+from .backup import sha256_file
+from .files import discard_files
+from .uploads import inspect_image
 
 LEGACY_CATEGORIES = ("works", "todos", "practice", "portfolio")
 ALLOWED_IMAGE_TYPES = {
@@ -32,14 +38,6 @@ ALLOWED_IMAGE_TYPES = {
     ".png": "image/png",
     ".webp": "image/webp",
 }
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def content_hash(item: object) -> str:
@@ -55,13 +53,15 @@ def parse_date(value: object) -> date:
     return date.fromisoformat(str(value)[:10])
 
 
-def decimal(value: object, field: str) -> Decimal:
+def decimal(value: object, field: str, maximum: int) -> Decimal:
     try:
         parsed = Decimal(str(value or 0))
     except (InvalidOperation, ValueError) as exc:
         raise ValueError(f"{field} 不是有效數字") from exc
     if not parsed.is_finite() or parsed < 0:
         raise ValueError(f"{field} 必須是非負有限數字")
+    if parsed > maximum:
+        raise ValueError(f"{field} 超過上限 {maximum}")
     return parsed
 
 
@@ -81,17 +81,6 @@ def _candidate_media(raw_path: object, media_root: Path | None) -> Path | None:
             if resolved.is_file() and resolved.suffix.lower() in ALLOWED_IMAGE_TYPES:
                 return resolved
     return None
-
-
-def _validate_image(path: Path) -> tuple[str, int]:
-    with Image.open(path) as image:
-        image.verify()
-        if image.width > 8000 or image.height > 8000:
-            raise ValueError("圖片尺寸超過 8000px 限制")
-        mime = ALLOWED_IMAGE_TYPES.get(path.suffix.lower())
-        if not mime:
-            raise ValueError("不支援的圖片格式")
-    return mime, path.stat().st_size
 
 
 def inspect_source(source: Path) -> tuple[dict[str, Any], str]:
@@ -142,6 +131,24 @@ def run_legacy_import(
     report = _report_template(source, source_hash, dry_run)
     if payload["missing_categories"]:
         report["warnings"].append(f"來源缺少欄位：{', '.join(payload['missing_categories'])}")
+    # 同一個來源檔案以內容判斷匯入過沒有：修正後重跑，只會補上沒成功的。
+    # 不同檔案裡一樣的紀錄可能是各自發生的，所以照樣匯入。
+    source = source.resolve()
+    runs = db.execute(select(LegacyImportRun.source_path, LegacyImportRun.source_sha256)).all()
+    versions = {digest for path, digest in runs if Path(path).resolve() == source}
+    # 記次數是因為同一份來源裡可能真的有兩筆一模一樣的紀錄。
+    run = LegacyImportRun(
+        source_path=str(source), source_sha256=source_hash, dry_run=False, report_json="{}"
+    )
+    if not dry_run:
+        # 先登記來源再匯入：中途中斷、修正檔案後重跑，也認得已經匯入的。
+        db.add(run)
+        db.commit()
+    done = select(LegacyImportItem.category, LegacyImportItem.content_sha256).where(
+        LegacyImportItem.status == "imported",
+        LegacyImportItem.source_sha256.in_(versions | {source_hash}),
+    )
+    imported = Counter((category, digest) for category, digest in db.execute(done))
     for category in LEGACY_CATEGORIES:
         items = payload[category]
         category_report = {
@@ -155,18 +162,11 @@ def run_legacy_import(
         for index, raw in enumerate(items):
             if not isinstance(raw, dict):
                 category_report["errors"].append({"index": index, "reason": "資料列不是物件"})
+                report["errors"].append(f"{category}[{index}]：資料列不是物件")
                 continue
             stable_hash = content_hash(raw)
-            existing = db.scalar(
-                select(LegacyImportItem).where(
-                    LegacyImportItem.source_sha256 == source_hash,
-                    LegacyImportItem.category == category,
-                    LegacyImportItem.source_index == index,
-                    LegacyImportItem.content_sha256 == stable_hash,
-                    LegacyImportItem.status == "imported",
-                )
-            )
-            if existing:
+            if imported[category, stable_hash]:
+                imported[category, stable_hash] -= 1
                 category_report["skipped"] += 1
                 continue
             copied: list[Path] = []
@@ -179,9 +179,13 @@ def run_legacy_import(
                         record_day=work_date.day,
                         name=str(raw.get("name") or raw.get("title") or "未命名工作").strip(),
                         work_type=str(raw.get("type") or "一般").strip(),
-                        income_minor=money_to_minor(decimal(raw.get("income", 0), "收入"), "收入"),
+                        income_minor=money_to_minor(
+                            decimal(raw.get("income", 0), "收入", MAX_INCOME), "收入"
+                        ),
                         work_minutes=int(
-                            (decimal(raw.get("hours", 0), "工作時數") * 60).quantize(Decimal("1"))
+                            (decimal(raw.get("hours", 0), "工作時數", MAX_HOURS) * 60).quantize(
+                                Decimal("1")
+                            )
                         ),
                         notes=str(raw.get("notes") or "").strip(),
                         completed=bool(raw.get("completed", False)),
@@ -204,14 +208,20 @@ def run_legacy_import(
                         target_id = item.id
                 elif category == "practice":
                     if raw.get("duration_seconds") is not None:
-                        duration_seconds = int(decimal(raw["duration_seconds"], "練習秒數"))
+                        duration_seconds = int(
+                            decimal(raw["duration_seconds"], "練習秒數", MAX_HOURS * 3600)
+                        )
                     elif raw.get("duration") is not None:
                         duration_seconds = int(
-                            (decimal(raw["duration"], "練習分鐘") * 60).quantize(Decimal("1"))
+                            (decimal(raw["duration"], "練習分鐘", MAX_HOURS * 60) * 60).quantize(
+                                Decimal("1")
+                            )
                         )
                     else:
                         duration_seconds = int(
-                            (decimal(raw.get("hours", 0), "練習時數") * 3600).quantize(Decimal("1"))
+                            (decimal(raw.get("hours", 0), "練習時數", MAX_HOURS) * 3600).quantize(
+                                Decimal("1")
+                            )
                         )
                     item = PracticeRecord(
                         date=parse_date(raw.get("date")),
@@ -244,21 +254,27 @@ def run_legacy_import(
                                 f"作品第 {index + 1} 筆圖片不存在：{image_path}"
                             )
                             continue
-                        mime, size = _validate_image(resolved)
-                        resolved_images.append((resolved, mime, size))
+                        _, mime = inspect_image(resolved)
+                        size = resolved.stat().st_size
+                        digest = sha256_file(resolved)
+                        if any(digest == known for *_, known in resolved_images):
+                            report["warnings"].append(
+                                f"作品第 {index + 1} 筆重複列出同一張圖片，只匯入一次：{image_path}"
+                            )
+                            continue
+                        resolved_images.append((resolved, mime, size, digest))
                         report["media"]["found"] += 1
                         report["media"]["bytes"] += size
                     if not dry_run:
                         db.add(item)
                         db.flush()
                         target_id = item.id
-                        for position, (resolved, mime, size) in enumerate(resolved_images):
-                            digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
+                        for position, (resolved, mime, size, digest) in enumerate(resolved_images):
                             storage_key = f"{item.id}/{digest}{resolved.suffix.lower()}"
                             destination = settings.media_dir / storage_key
                             destination.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.copy2(resolved, destination)
                             copied.append(destination)
+                            shutil.copy2(resolved, destination)
                             db.add(
                                 PortfolioMedia(
                                     portfolio_item_id=item.id,
@@ -284,23 +300,16 @@ def run_legacy_import(
                             detail="",
                         )
                     )
+                    # 每一筆各自存檔：後面有一筆出錯時，不會撤銷前面已成功的。
+                    db.commit()
                     category_report["imported"] += 1
-            except (ValueError, OSError, InvalidOperation) as exc:
-                for copied_file in copied:
-                    copied_file.unlink(missing_ok=True)
-                if not dry_run:
-                    db.rollback()
+            except (ValueError, OSError, InvalidOperation, DomainError, SQLAlchemyError) as exc:
+                discard_files(copied)
+                db.rollback()
                 category_report["errors"].append({"index": index, "reason": str(exc)})
                 report["errors"].append(f"{category}[{index}]：{exc}")
     if not dry_run:
-        db.add(
-            LegacyImportRun(
-                source_path=str(source),
-                source_sha256=source_hash,
-                dry_run=False,
-                report_json=json.dumps(report, ensure_ascii=False),
-            )
-        )
+        run.report_json = json.dumps(report, ensure_ascii=False)
         db.commit()
     if report_path:
         report_path.parent.mkdir(parents=True, exist_ok=True)

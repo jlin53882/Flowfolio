@@ -1,21 +1,18 @@
 from __future__ import annotations
 
-import uuid
 from datetime import date
-from pathlib import Path
 from typing import Literal
+from urllib.parse import quote as url_quote
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.errors import DomainError
-from ..db.models import PortfolioMedia
 from ..db.session import get_db, get_engine
 from ..infrastructure.backup import create_backup
 from ..infrastructure.exports import quote_csv_bytes, quote_pdf_bytes, safe_filename
-from ..infrastructure.images import ensure_variants, remove_variants, variant_path, verify_image
 from ..schemas import (
     GoalCreate,
     GoalPatch,
@@ -33,7 +30,7 @@ from ..schemas import (
 )
 from ..services import (
     _load_quote,
-    add_unique_media,
+    add_media,
     analytics,
     create_goal,
     create_portfolio,
@@ -76,10 +73,17 @@ from ..services import (
     update_work,
     work_to_dict,
 )
+from .image_response import image_response
 
 router = APIRouter(prefix="/api/v1")
-PAGE_LIMIT = Query(default=None, ge=1, le=10000)
-PAGE_OFFSET = Query(default=0, ge=0)
+PAGE_LIMIT = Query(default=None, ge=1, le=1_000_000)
+PAGE_OFFSET = Query(default=0, ge=0, le=1_000_000_000)
+WEB_BACKUPS_PER_DAY = 5
+
+
+def attachment(filename: str) -> dict[str, str]:
+    """下載用標頭；檔名可以是中文（HTTP 標頭只能放 ASCII，所以要編碼）。"""
+    return {"Content-Disposition": f"attachment; filename*=UTF-8''{url_quote(filename)}"}
 
 
 @router.get("/dashboard")
@@ -199,9 +203,7 @@ def edit_goal(item_id: str, payload: GoalPatch, db: Session = Depends(get_db)):
 
 
 @router.post("/goals/{item_id}/progress")
-def add_goal_progress(
-    item_id: str, payload: GoalProgressCreate, db: Session = Depends(get_db)
-):
+def add_goal_progress(item_id: str, payload: GoalProgressCreate, db: Session = Depends(get_db)):
     return update_goal_progress(db, item_id, payload)
 
 
@@ -248,7 +250,7 @@ def export_quote_pdf(item_id: str, db: Session = Depends(get_db)):
     return Response(
         content=quote_pdf_bytes(quote, get_settings()),
         media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=attachment(filename),
     )
 
 
@@ -259,7 +261,7 @@ def export_quote_csv(item_id: str, db: Session = Depends(get_db)):
     return Response(
         content=quote_csv_bytes(quote),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=attachment(filename),
     )
 
 
@@ -297,96 +299,29 @@ def edit_portfolio(item_id: str, payload: PortfolioPatch, db: Session = Depends(
 
 
 @router.post("/portfolio/{item_id}/media", status_code=201)
-def add_portfolio_media(
+async def add_portfolio_media(
     item_id: str,
-    background: BackgroundTasks,
     files: list[UploadFile] = File(...),
     db: Session = Depends(get_db),
 ):
-    # 一般函式由 FastAPI 放到執行緒池執行：查詢、解碼驗證、寫檔都不會卡住事件迴圈。
-    item_id = get_portfolio(db, item_id).id
     settings = get_settings()
-    settings.media_dir.mkdir(parents=True, exist_ok=True)
-    created: list[Path] = []
-    rows: list[PortfolioMedia] = []
-    allowed = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
-    try:
-        for file in files:
-            if file.content_type not in allowed:
-                raise DomainError("只接受 JPG、PNG 或 WebP 圖片", 422, "invalid_media_type")
-            data = file.file.read()
-            verify_image(data)
-            media_id = str(uuid.uuid4())
-            storage_key = f"{item_id}/{media_id}{allowed[file.content_type]}"
-            destination = settings.media_dir / storage_key
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(data)
-            created.append(destination)
-            rows.append(
-                PortfolioMedia(
-                    id=media_id,
-                    portfolio_item_id=item_id,
-                    storage_key=storage_key,
-                    original_name=Path(file.filename or "image").name,
-                    mime_type=file.content_type,
-                    size_bytes=len(data),
-                    missing=False,
-                )
-            )
-        added = add_unique_media(db, settings.media_dir, item_id, rows)
-    except Exception:
-        db.rollback()
-        for path in created:
-            path.unlink(missing_ok=True)
-        raise
-    for media in added:
-        path = settings.media_dir / media.storage_key
-        background.add_task(ensure_variants, settings, media.id, path)
-    # 只回這次新增的圖片：逐張上傳時每次都回整件作品，傳輸量會隨張數平方成長。
-    return {"added": [media_to_dict(media) for media in added], "skipped": len(rows) - len(added)}
+    added, skipped = await add_media(db, settings, item_id, files)
+    return {"id": item_id, "added": [media_to_dict(media) for media in added], "skipped": skipped}
 
 
 @router.delete("/portfolio/{item_id}", status_code=204)
 def remove_portfolio(item_id: str, db: Session = Depends(get_db)):
-    settings = get_settings()
-    media_ids = [media.id for media in get_portfolio(db, item_id).media]
-    storage_keys = delete_portfolio(db, item_id)
-    for media_id in media_ids:
-        remove_variants(settings, media_id)
-    for key in storage_keys:
-        path = settings.media_dir / key
-        try:
-            path.resolve().relative_to(settings.media_dir.resolve())
-            path.unlink(missing_ok=True)
-        except (ValueError, OSError):
-            pass
+    delete_portfolio(db, get_settings(), item_id)
     return Response(status_code=204)
 
 
 @router.get("/media/{media_id}")
-def read_media(
+async def read_media(
     media_id: str,
     variant: Literal["thumb", "card", "view"] | None = None,
     db: Session = Depends(get_db),
 ):
-    media = get_media(db, media_id)
-    settings = get_settings()
-    path = (settings.media_dir / media.storage_key).resolve()
-    try:
-        path.relative_to(settings.media_dir.resolve())
-    except ValueError as exc:
-        raise DomainError("圖片路徑不合法", 400, "invalid_media_path") from exc
-    if not path.is_file():
-        raise DomainError("圖片檔案不存在", 404, "media_missing")
-    # 同一個 media ID 的內容不會改變，瀏覽器可直接沿用快取。
-    headers = {"Cache-Control": "private, max-age=31536000, immutable"}
-    if variant and ensure_variants(settings, media.id, path):
-        return FileResponse(
-            variant_path(settings, media.id, variant), media_type="image/webp", headers=headers
-        )
-    return FileResponse(
-        path, media_type=media.mime_type, filename=media.original_name, headers=headers
-    )
+    return await image_response(db, get_media, media_id, variant)
 
 
 @router.get("/analytics/summary")
@@ -410,4 +345,16 @@ def export_all_data():
 
 @router.post("/maintenance/backup")
 def backup_data():
-    return create_backup(get_settings())
+    settings = get_settings()
+    # 任何訪客都能按：限制每天次數，不會塞滿硬碟。
+    result = create_backup(settings, daily_limit=WEB_BACKUPS_PER_DAY)
+    missing = len(result["missing_files"])
+    return {
+        "archive_name": result["archive_name"],
+        "created_at": result["created_at"],
+        "file_count": result["file_count"],
+        "database_sha256": result["database_sha256"],
+        "missing_count": missing,
+        "excluded_videos": result["excluded_videos"],
+        "copy_failed": bool(result["copy_error"]),
+    }

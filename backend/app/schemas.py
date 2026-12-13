@@ -1,9 +1,24 @@
 from __future__ import annotations
 
+import re
 from datetime import date as DateType
 from decimal import Decimal
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+
+# 單筆收入上限（10 億）。沒有上限時一筆超大金額會讓加總溢位，整個清單都讀不出來。
+MAX_INCOME = 1_000_000_000
+MAX_HOURS = 10_000
+
+
+def _check_time(value: str | None) -> str | None:
+    if value and not re.fullmatch(r"([01]?[0-9]|2[0-3]):[0-5]?[0-9]", value):
+        raise ValueError("時間格式必須是 HH:MM")
+    return value
+
+
+TimeText = Annotated[str | None, Field(max_length=5), AfterValidator(_check_time)]
 
 
 class StrictModel(BaseModel):
@@ -16,8 +31,8 @@ class WorkCreate(StrictModel):
     day: int | None = Field(default=None, ge=0, le=31)
     name: str = Field(min_length=1, max_length=200)
     type: str = Field(default="一般", min_length=1, max_length=80)
-    income: Decimal = Field(default=Decimal("0"), ge=0)
-    hours: Decimal = Field(default=Decimal("0"), ge=0, le=10000)
+    income: Decimal = Field(default=Decimal("0"), ge=0, le=MAX_INCOME)
+    hours: Decimal = Field(default=Decimal("0"), ge=0, le=MAX_HOURS)
     notes: str = Field(default="", max_length=5000)
     quote_id: str | None = None
     completed: bool = False
@@ -29,8 +44,8 @@ class WorkPatch(StrictModel):
     day: int | None = Field(default=None, ge=0, le=31)
     name: str | None = Field(default=None, min_length=1, max_length=200)
     type: str | None = Field(default=None, min_length=1, max_length=80)
-    income: Decimal | None = Field(default=None, ge=0)
-    hours: Decimal | None = Field(default=None, ge=0, le=10000)
+    income: Decimal | None = Field(default=None, ge=0, le=MAX_INCOME)
+    hours: Decimal | None = Field(default=None, ge=0, le=MAX_HOURS)
     notes: str | None = Field(default=None, max_length=5000)
     quote_id: str | None = None
     completed: bool | None = None
@@ -38,27 +53,15 @@ class WorkPatch(StrictModel):
 
 class TodoCreate(StrictModel):
     date: DateType = Field(default_factory=DateType.today)
-    time: str | None = Field(default=None, max_length=5)
+    time: TimeText = None
     location: str = Field(default="", max_length=200)
     title: str = Field(min_length=1, max_length=200)
     completed: bool = False
 
-    @field_validator("time")
-    @classmethod
-    def validate_time(cls, value: str | None) -> str | None:
-        if value:
-            parts = value.split(":")
-            if len(parts) != 2 or not all(part.isdigit() for part in parts):
-                raise ValueError("時間格式必須是 HH:MM")
-            hour, minute = map(int, parts)
-            if not 0 <= hour <= 23 or not 0 <= minute <= 59:
-                raise ValueError("時間格式必須是 HH:MM")
-        return value
-
 
 class TodoPatch(StrictModel):
     date: DateType | None = None
-    time: str | None = Field(default=None, max_length=5)
+    time: TimeText = None
     location: str | None = Field(default=None, max_length=200)
     title: str | None = Field(default=None, min_length=1, max_length=200)
     completed: bool | None = None
@@ -84,7 +87,7 @@ class GoalCreate(StrictModel):
     title: str = Field(min_length=1, max_length=200)
     category: str = Field(default="未分類", min_length=1, max_length=100)
     description: str = Field(default="", max_length=5000)
-    target_value: Decimal = Field(default=Decimal("1"), gt=0, le=1_000_000_000)
+    target_value: Decimal = Field(default=Decimal("1"), ge=Decimal("0.001"), le=1_000_000_000)
     current_value: Decimal = Field(default=Decimal("0"), ge=0, le=1_000_000_000)
     unit: str = Field(default="項", min_length=1, max_length=40)
     due_date: DateType | None = None
@@ -94,7 +97,7 @@ class GoalPatch(StrictModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     category: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=5000)
-    target_value: Decimal | None = Field(default=None, gt=0, le=1_000_000_000)
+    target_value: Decimal | None = Field(default=None, ge=Decimal("0.001"), le=1_000_000_000)
     unit: str | None = Field(default=None, min_length=1, max_length=40)
     due_date: DateType | None = None
 
@@ -107,7 +110,7 @@ class GoalProgressCreate(StrictModel):
 
 class QuoteItemInput(StrictModel):
     description: str = Field(min_length=1, max_length=300)
-    quantity: Decimal = Field(gt=0, le=1_000_000)
+    quantity: Decimal = Field(ge=Decimal("0.001"), le=1_000_000)
     unit_price: Decimal = Field(ge=0, le=100_000_000)
 
 
@@ -127,7 +130,7 @@ class QuotePatch(QuoteCreate):
 
 class PortfolioCreate(StrictModel):
     date: DateType = Field(default_factory=DateType.today)
-    time: str | None = Field(default=None, max_length=5)
+    time: TimeText = None
     project: str = Field(min_length=1, max_length=200)
     category: str = Field(default="未分類", max_length=100)
     content: str = Field(default="", max_length=10000)
@@ -135,7 +138,7 @@ class PortfolioCreate(StrictModel):
 
 class PortfolioPatch(StrictModel):
     date: DateType | None = None
-    time: str | None = Field(default=None, max_length=5)
+    time: TimeText = None
     project: str | None = Field(default=None, min_length=1, max_length=200)
     category: str | None = Field(default=None, max_length=100)
     content: str | None = Field(default=None, max_length=10000)
@@ -157,8 +160,6 @@ class PhotoDelete(StrictModel):
     ids: list[str] = Field(min_length=1, max_length=500)
 
 
-class BackupResponse(StrictModel):
-    created_at: str
-    file_count: int
-    database_sha256: str
-    archive_name: str
+class VideoUploadCreate(StrictModel):
+    filename: str = Field(min_length=1, max_length=255)
+    size: int = Field(gt=0)

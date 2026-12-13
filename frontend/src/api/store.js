@@ -9,6 +9,9 @@ const inflight = new Set();
 // 尚未被伺服器確認的變更，顯示時疊在快取上；失敗時移除即可還原。
 const pending = [];
 let generation = 0;
+// 每次讀取的先後順序，以及各 key 已寫入快取的是哪一次；較早送出卻較晚回來的回應不採用。
+let requests = 0;
+const written = new Map();
 const LIST_PATH = /^\/api\/v1\/(works|todos|goals|portfolio)(\?|$)/;
 
 function pagePath(key, offset, limit) {
@@ -16,7 +19,10 @@ function pagePath(key, offset, limit) {
 }
 
 // 工作紀錄要算分組合計、待辦和目標要在畫面端搜尋與分出已完成，一次讀完；作品集分頁載入。
-const pageSize = (key) => (/^\/api\/v1\/(works|todos|goals)/.test(key) ? 10000 : PAGE_SIZE);
+// 分好幾頁讀時，中途有人增刪會漏掉或重複，所以上限直接用伺服器允許的最大值。
+const ALL_ROWS = 1000000;
+const readsAll = (key) => /^\/api\/v1\/(works|todos|goals)/.test(key);
+const pageSize = (key) => (readsAll(key) ? ALL_ROWS : PAGE_SIZE);
 
 const loadedCount = (key) => cache.get(key)?.items?.length ?? 0;
 
@@ -33,13 +39,16 @@ async function refresh(key) {
     for (;;) {
       const limit = Math.max(pageSize(key), loadedCount(key));
       const started = generation;
+      const order = (requests += 1);
       const data = await api(isList ? pagePath(key, 0, limit) : key);
       // 讀取期間有寫入完成時，這份回應可能是舊的，重讀。
       if (started !== generation) continue;
       // 讀取期間又載入了更多頁時，重讀一次，避免快取比畫面短。
       if (isList && loadedCount(key) > limit) continue;
+      if (order < (written.get(key) || 0)) return;
+      written.set(key, order);
       cache.set(key, data);
-      return data;
+      return;
     }
   } finally {
     inflight.delete(key);
@@ -78,9 +87,16 @@ export async function prefetch(keys) {
   }
 }
 
-/** 接著讀下一頁，併入快取；回傳新增的項目與尚未載入的筆數。 */
-export async function loadMore(key) {
-  const page = await api(pagePath(key, loadedCount(key), PAGE_SIZE));
+/** 接著讀下一頁，併入快取；回傳新增的項目與尚未載入的筆數。畫面已經換掉（isLive 為 false）時不動快取，回傳 null。 */
+export async function loadMore(key, isLive) {
+  let page;
+  for (;;) {
+    const before = [generation, written.get(key)].join();
+    page = await api(pagePath(key, loadedCount(key), PAGE_SIZE));
+    if (!isLive()) return null;
+    // 讀取期間快取換成更新的內容時，這一頁可能是舊的，重讀。
+    if (before === [generation, written.get(key)].join()) break;
+  }
   const entry = cache.get(key);
   const known = new Set(entry.items.map((item) => item.id));
   const added = page.items.filter((item) => !known.has(item.id));

@@ -72,6 +72,18 @@ export function updateItem(resource, id, fields) {
   };
 }
 
+/** 把剛上傳的圖片接到作品後面；只動圖片，不碰上傳期間可能已被修改的其他欄位。 */
+export function addMedia(id, added) {
+  return (key, data) => {
+    if (parse(key).resource !== "portfolio") return data;
+    return { ...data, items: data.items.map((item) => {
+      if (item.id !== id) return item;
+      const known = new Set((item.media || []).map((media) => media.id));
+      return { ...item, media: [...(item.media || []), ...added.filter((media) => !known.has(media.id))] };
+    }) };
+  };
+}
+
 export function removeItem(resource, id) {
   return (key, data) => {
     const target = parse(key);
