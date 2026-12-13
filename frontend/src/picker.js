@@ -111,9 +111,11 @@ export function showFailures({ el, button }, { key, title, failed, resolved = ne
   const area = document.querySelector("#upload-area") || document.body.appendChild(el("div", { id: "upload-area" }));
   const list = el("ul", { className: "failure-list" });
   const thumbs = thumbnails(list);
-  const panel = el("section", { className: "failure-report", "aria-label": `${title} 沒有上傳成功的照片` });
+  const unit = items.some(({ file }) => isVideoFile(file)) ? "個" : "張";
+  const heading = `${title}：${items.length} ${unit}${items.some((item) => item.unsure) ? "沒有確認" : "沒有"}上傳成功`;
+  const panel = el("section", { className: "failure-report", "aria-label": heading });
   const close = () => { thumbs.destroy(); panel.remove(); reports.delete(key); };
-  panel.append(el("div", { className: "failure-title" }, [el("strong", { text: `${title}：${items.length} ${items.some(({ file }) => isVideoFile(file)) ? "個" : "張"}${items.some((item) => item.unsure) ? "沒有確認" : "沒有"}上傳成功` }), button("關閉", "button secondary small", close)]), list);
+  panel.append(el("div", { className: "failure-title" }, [el("strong", { text: heading }), button("關閉", "button secondary small", close)]), list);
   items.forEach(({ name, reason, file }) => {
     const thumb = el("span", { className: "failure-thumb" }, [el("img", { alt: "", decoding: "async" }), el("span", { className: "picker-badge bad", "aria-hidden": "true", text: "!" })]);
     list.append(el("li", {}, [thumb, el("span", { className: "failure-text" }, [el("strong", { text: name }), el("small", { text: reason })])]));

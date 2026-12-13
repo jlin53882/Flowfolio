@@ -23,16 +23,41 @@ export const fileKey = (name, size) => `${name}/${size}`;
 const lastFailed = new Map(); // key → 還沒成功的 File
 export const failedBefore = (key) => lastFailed.has(key) ? new Set(lastFailed.get(key).map((file) => fileKey(file.name, file.size))) : undefined;
 
+const COMPARE_CHUNK = 1024 * 1024;
+
 // 要拿掉失敗紀錄時不能只看檔名和大小，否則同名的另一張傳成功就把它洗掉了：內容要逐位元組相同。
 async function sameContent(a, b) {
   if (a === b) return true;
   if (a.name !== b.name || a.size !== b.size) return false;
   try {
-    const [left, right] = await Promise.all([a, b].map(async (file) => new Uint8Array(await file.arrayBuffer())));
-    return left.every((byte, index) => byte === right[index]);
+    // 影片可能有 2 GB：一次讀一段，不整支放進記憶體。
+    for (let at = 0; at < a.size; at += COMPARE_CHUNK) {
+      const [left, right] = await Promise.all([a, b].map(async (file) => new Uint8Array(await file.slice(at, at + COMPARE_CHUNK).arrayBuffer())));
+      if (!left.every((byte, index) => byte === right[index])) return false;
+    }
+    return true;
   } catch {
     return false; // 讀不到就當成不同，寧可留在清單上
   }
+}
+
+// 比對要讀檔，所以同一個相簿／作品的清單更新要排隊，舊的結果才不會蓋掉新的。
+const reporting = new Map();
+function updateFailures(key, title, failed, succeeded, show) {
+  const next = (reporting.get(key) || Promise.resolve()).then(async () => {
+    const settled = [...succeeded, ...failed.map((item) => item.file)];
+    const resolved = new Set();
+    for (const old of lastFailed.get(key) || []) {
+      for (const file of settled) {
+        if (await sameContent(old, file)) { resolved.add(old); break; }
+      }
+    }
+    const left = [...(lastFailed.get(key) || []).filter((file) => !resolved.has(file)), ...failed.map((item) => item.file)];
+    if (left.length) lastFailed.set(key, left);
+    else lastFailed.delete(key);
+    show({ key, title, failed, resolved });
+  }).catch((error) => console.error(error));
+  reporting.set(key, next);
 }
 
 const gigabytes = (bytes) => `${Number((bytes / 1024 ** 3).toFixed(1))} GB`;
@@ -129,22 +154,9 @@ async function runBatch({ key, url, picked, parallel, title, noun, helpers, onRe
   const { uploadProgress, toast, formatError, track } = helpers;
   const { files, invalid } = splitFiles(picked, video);
   // 沒成功的每一張（不合格、伺服器拒絕、整批中斷、還沒送出）都要能在清單上看到。
-  const report = async (failed, succeeded) => {
-    const settled = [...succeeded, ...failed.map((item) => item.file)];
-    const resolved = new Set();
-    for (const old of lastFailed.get(key) || []) {
-      for (const file of settled) {
-        if (await sameContent(old, file)) { resolved.add(old); break; }
-      }
-    }
-    // 讀檔期間另一批可能已經更新過紀錄，所以用現在的清單來篩。
-    const left = [...(lastFailed.get(key) || []).filter((file) => !resolved.has(file)), ...failed.map((item) => item.file)];
-    if (left.length) lastFailed.set(key, left);
-    else lastFailed.delete(key);
-    helpers.showFailures({ key, title, failed, resolved });
-  };
+  const report = (failed, succeeded) => updateFailures(key, title, failed, succeeded, helpers.showFailures);
   if (!files.length) {
-    if (invalid.length) { toast(invalidMessage(invalid[0]), "error"); await report(invalid, []); }
+    if (invalid.length) { toast(invalidMessage(invalid[0]), "error"); report(invalid, []); }
     return { blocked: true };
   }
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0) || 1;
@@ -252,7 +264,7 @@ async function runBatch({ key, url, picked, parallel, title, noun, helpers, onRe
   const outcome = { done, skipped, confirmed, videos, rejected, failure, cancelled, unsure, blocked: false };
   const { message, kind } = summarize(outcome, noun, formatError);
   toast(message, kind);
-  await report([...rejected, ...interrupted, ...unsent, ...unconfirmed], succeeded);
+  report([...rejected, ...interrupted, ...unsent, ...unconfirmed], succeeded);
   onChange?.(true);
   return outcome;
 }

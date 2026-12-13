@@ -346,8 +346,9 @@ test("同名同大小的另一張傳成功，不會把沒成功那張從清單�
   await page.getByRole("button", { name: TARGETS[1].open }).click();
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "⬆ 上傳照片" }).first().click();
-  await (await chooser).setFiles([other]);
-  await page.getByRole("button", { name: "上傳 1 張", exact: true }).click();
-  await expect(toastWith(page, "已上傳 1 張照片")).toBeVisible();
-  await expect(rows).toHaveCount(1);
+  // 同一批再放一張會失敗的：清單出現第二列，才能確定清單已經更新過。
+  state.fail["壞.png"] = 422;
+  await (await chooser).setFiles([other, png("壞.png")]);
+  await page.getByRole("button", { name: "上傳 2 張", exact: true }).click();
+  await expect(rows).toHaveText([/同名\.png/, /壞\.png/]);
 });
