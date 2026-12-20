@@ -7,14 +7,16 @@ from collections.abc import Callable
 from pathlib import Path
 
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.errors import DomainError
 from ..db.models import Photo, PortfolioMedia
+from ..infrastructure.heif import HEIF_MIMES
 from ..infrastructure.images import VARIANT_SIZES, has_variants, request_variants, variant_path
 
+PREVIEW_MESSAGE = "預覽圖暫時無法產生，原檔仍可下載"
 IMMUTABLE = "private, max-age=31536000, immutable"
 
 
@@ -46,6 +48,8 @@ async def image_response(
 
     row, path, ready = await run_in_threadpool(find)
     is_video = getattr(row, "kind", None) == "video"
+    if variant == "play" and not is_video and row.mime_type in HEIF_MIMES:
+        variant = None  # 瀏覽器多半播不了 HEIC，不內嵌回傳；一律當成原檔下載
     if variant == "play":
         # MOV 和 MP4 是同一種容器；標成 MP4 各家瀏覽器才都願意試著播。不帶檔名＝直接播放。
         media_type = "video/mp4" if is_video else row.mime_type
@@ -56,6 +60,13 @@ async def image_response(
         ready = await asyncio.shield(future)
         if not ready and not path.is_file():  # 排隊期間照片被刪除
             raise DomainError("圖片檔案不存在", 404, "media_missing")
+    if variant and not ready and row.mime_type in HEIF_MIMES:
+        # 瀏覽器多半打不開 HEIC，不能拿原檔當預覽；原檔仍可下載。
+        return JSONResponse(
+            status_code=503,
+            content={"error": {"code": "preview_unavailable", "message": PREVIEW_MESSAGE}},
+            headers=_headers("no-store"),
+        )
     # 同一個圖片 ID 的內容不會改變，瀏覽器可直接沿用快取；縮圖產生失敗改用原圖時除外。
     headers = _headers(IMMUTABLE if ready or not variant else "no-store")
     if variant and ready:

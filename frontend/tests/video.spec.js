@@ -184,10 +184,10 @@ test("取消影片時，其他沒有成功的檔案照樣說明", async ({ page 
   const state = await mockServer(page);
   state.holdPut = new Promise(() => {});
   await openAlbum(page);
-  await choose(page, [png("a.png"), mp4("b.mp4"), { name: "c.heic", mimeType: "image/heic", buffer: Buffer.from("x") }]);
+  await choose(page, [png("a.png"), mp4("b.mp4"), { name: "c.gif", mimeType: "image/gif", buffer: Buffer.from("x") }]);
   await expect(page.locator(".upload-detail")).toContainText("已完成 1／2 個");
   await page.getByRole("button", { name: "取消影片" }).click();
-  await expect(toastWith(page, "已取消影片上傳；已上傳 1 張，1 張沒有成功（c.heic：")).toBeVisible();
+  await expect(toastWith(page, "已取消影片上傳；已上傳 1 張，1 張沒有成功（c.gif：")).toBeVisible();
 });
 
 test("伺服器已存入才按取消：影片照實算成已上傳", async ({ page }) => {

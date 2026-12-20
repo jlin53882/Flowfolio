@@ -3,7 +3,7 @@ import { addItem, addMedia, moveGoal, removeItem, updateItem } from "./api/chang
 import { load, loadMore, mutate, prefetch, refreshSummaries } from "./api/store.js";
 import { dateText, duration, hours, money, monthOf, today } from "./utils/format.js";
 import { renderGallery } from "./gallery.js";
-import { PHOTO_TYPES, UPLOADING_TEXT, failedBefore, invalidMessage, isUploading, splitFiles, uploadBatch } from "./uploads.js";
+import { PHOTO_ACCEPT, UPLOADING_TEXT, failedBefore, invalidMessage, isUploading, splitFiles, uploadBatch } from "./uploads.js";
 import { confirmFiles, createPicker, showFailures } from "./picker.js";
 import "./styles/kai-font.css";
 import "./styles/main.css";
@@ -1034,7 +1034,7 @@ async function renderPortfolio(outlet) {
     const fileField = field(editing ? `新增圖片（可多選，目前 ${editing.media?.length || 0} 張）` : "圖片（可多選）", "file", "files", "", {});
     const fileInput = fileField.querySelector("input");
     fileInput.multiple = true;
-    fileInput.accept = "image/jpeg,image/png,image/webp";
+    fileInput.accept = PHOTO_ACCEPT;
     if (draft?.files?.length) { const transfer = new DataTransfer(); draft.files.forEach((file) => transfer.items.add(file)); fileInput.files = transfer.files; }
     form.append(fileField);
     const pickerSlot = el("div", { className: "picker-slot" });
@@ -1100,7 +1100,7 @@ async function renderPortfolio(outlet) {
   };
   const show = (id) => { openId = id; reload({ local: true }); window.scrollTo({ top: 0 }); };
   const addPhotos = (item) => {
-    const input = el("input", { type: "file", accept: PHOTO_TYPES.join(","), multiple: "", hidden: "" });
+    const input = el("input", { type: "file", accept: PHOTO_ACCEPT, multiple: "", hidden: "" });
     input.addEventListener("change", async () => {
       const chosen = [...input.files];
       input.remove();

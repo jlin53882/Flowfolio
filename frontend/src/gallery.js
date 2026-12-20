@@ -1,6 +1,6 @@
 // 照片庫：相簿格 → 依拍攝日期分組的照片牆。和作品集互相獨立，資料走 /api/v1/gallery。
 // 共用的畫面工具由 main.js 傳入（h），避免和 main.js 互相匯入；上傳流程和作品集共用 uploads.js。
-import { PHOTO_TYPES, isUploading, uploadBatch, uploadingText } from "./uploads.js";
+import { PHOTO_ACCEPT, isUploading, uploadBatch, uploadingText } from "./uploads.js";
 import { VIDEO_TYPES, isVideoFile } from "./video-upload.js";
 
 const PAGE_SIZE = 60;
@@ -69,8 +69,8 @@ export async function renderGallery(outlet, h) {
   const isLive = (id) => id === screen && outlet.isConnected;
 
   function pickFiles(onPick) {
-    const types = videoInfo?.available ? [...PHOTO_TYPES, ...VIDEO_TYPES] : PHOTO_TYPES;
-    const input = el("input", { type: "file", accept: types.join(","), multiple: "", hidden: "" });
+    const accept = videoInfo?.available ? `${PHOTO_ACCEPT},${VIDEO_TYPES.join(",")}` : PHOTO_ACCEPT;
+    const input = el("input", { type: "file", accept, multiple: "", hidden: "" });
     input.addEventListener("change", () => { if (input.files.length) onPick([...input.files]); input.remove(); });
     document.body.append(input);
     input.click();

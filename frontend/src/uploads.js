@@ -4,7 +4,20 @@
 import { upload } from "./api/client.js";
 import { isVideoFile, sendVideo } from "./video-upload.js";
 
-export const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
+export const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"];
+export const PHOTO_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".hif", ".heics", ".heifs"];
+// 檔案選擇器的 accept：Android 等系統不一定認得 image/heic，所以連副檔名一起列。
+export const PHOTO_ACCEPT = [...PHOTO_TYPES, ...PHOTO_EXTENSIONS].join(",");
+const PHOTO_EXTENSION = /\.(jpe?g|png|webp|heic|heif|hif|heics|heifs)$/i;
+
+// 瀏覽器有時不回報類型（例如手機分享出來的 IMG_xxx.HEIC.heif）。這時看最後一個副檔名；
+// 完全沒有副檔名的交給伺服器依內容判斷。伺服器永遠以檔案內容為準，這裡只是省得白傳。
+export function isPhotoFile(file) {
+  const type = (file.type || "").toLowerCase();
+  if (PHOTO_TYPES.includes(type)) return true;
+  if (type && type !== "application/octet-stream") return false;
+  return PHOTO_EXTENSION.test(file.name) || !/\.[^./\\]+$/.test(file.name);
+}
 export const UPLOADING_TEXT = "圖片上傳中…";
 const RETRIES = 2;
 // 伺服器只拒絕那一張（尺寸、格式或內容不符）的狀態碼：跳過它，其餘照傳。
@@ -91,13 +104,13 @@ export function splitFiles(picked, video) {
   const invalid = [];
   const reject = (file, reason) => invalid.push({ file, name: file.name, reason, video: isVideoFile(file) });
   picked.forEach((file) => {
-    if (PHOTO_TYPES.includes(file.type)) files.push(file);
+    if (!isVideoFile(file) && isPhotoFile(file)) files.push(file);
     else if (video && isVideoFile(file)) {
       if (!video.allowed) reject(file, "要開啟 Tailscale 才能上傳影片（照片不受影響）");
       else if (file.size > video.maxBytes) reject(file, `超過單支上限 ${gigabytes(video.maxBytes)}`);
       else files.push(file);
-    } else if (video) reject(file, "不是 JPG、PNG、WebP 圖片或 MP4、MOV 影片（手機的 HEIC 格式需先轉成 JPG）");
-    else reject(file, "不是 JPG、PNG 或 WebP 圖片（手機的 HEIC 格式需先轉成 JPG）");
+    } else if (video) reject(file, "不是 JPG、PNG、WebP、HEIC 圖片或 MP4、MOV 影片");
+    else reject(file, "不是 JPG、PNG、WebP 或 HEIC 圖片");
   });
   return { files, invalid };
 }

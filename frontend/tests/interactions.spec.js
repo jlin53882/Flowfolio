@@ -212,9 +212,9 @@ test("圖片格式不符時在送出前就提示，不會建立作品", async ({
   await page.goto("/#/portfolio");
   await page.getByRole("button", { name: "＋ 新增作品" }).click();
   await page.locator('[name="project"]').fill("大圖作品");
-  await page.locator('[name="files"]').setInputFiles({ name: "photo.heic", mimeType: "image/heic", buffer: Buffer.from("x") });
+  await page.locator('[name="files"]').setInputFiles({ name: "photo.gif", mimeType: "image/gif", buffer: Buffer.from("x") });
   await page.getByRole("button", { name: "新增作品", exact: true }).click();
-  await expect(page.locator(".form-error")).toContainText("HEIC");
+  await expect(page.locator(".form-error")).toContainText("photo.gif");
   expect(writes).toHaveLength(0);
 });
 

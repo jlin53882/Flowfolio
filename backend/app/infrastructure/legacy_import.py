@@ -29,15 +29,12 @@ from ..schemas import MAX_HOURS, MAX_INCOME
 from ..services import parse_time
 from .backup import sha256_file
 from .files import discard_files
-from .uploads import inspect_image
+from .heif import HEIF_MIMES
+from .uploads import ALLOWED_TYPES, IMAGE_SUFFIXES, inspect_image
 
 LEGACY_CATEGORIES = ("works", "todos", "practice", "portfolio")
-ALLOWED_IMAGE_TYPES = {
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".png": "image/png",
-    ".webp": "image/webp",
-}
+# 舊資料的副檔名只用來挑檔案；實際格式與存檔副檔名都以內容判斷為準（見 inspect_image）。
+ALLOWED_IMAGE_TYPES = IMAGE_SUFFIXES
 
 
 def content_hash(item: object) -> str:
@@ -254,8 +251,8 @@ def run_legacy_import(
                                 f"作品第 {index + 1} 筆圖片不存在：{image_path}"
                             )
                             continue
-                        _, mime = inspect_image(resolved)
                         size = resolved.stat().st_size
+                        _, mime = inspect_image(resolved)
                         digest = sha256_file(resolved)
                         if any(digest == known for *_, known in resolved_images):
                             report["warnings"].append(
@@ -270,7 +267,13 @@ def run_legacy_import(
                         db.flush()
                         target_id = item.id
                         for position, (resolved, mime, size, digest) in enumerate(resolved_images):
-                            storage_key = f"{item.id}/{digest}{resolved.suffix.lower()}"
+                            # HEIC／HEIF 依內容決定副檔名（常見 IMG_0001.HEIC.heif 這類雙副檔名）。
+                            suffix = (
+                                ALLOWED_TYPES[mime]
+                                if mime in HEIF_MIMES
+                                else resolved.suffix.lower()
+                            )
+                            storage_key = f"{item.id}/{digest}{suffix}"
                             destination = settings.media_dir / storage_key
                             destination.parent.mkdir(parents=True, exist_ok=True)
                             copied.append(destination)

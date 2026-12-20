@@ -64,7 +64,7 @@
 
 作品集頁面只輸入與顯示日期，不提供時間欄位；後端既有 `time` 欄位仍保留，供舊資料與 API 相容使用。
 
-圖片單檔上限 512 MB、不限邊長（超過約 1.78 億像素會被 Pillow 的解壓縮炸彈保護拒絕），原檔不重新編碼；伺服器會驗證實際圖片內容並依內容決定格式，不接受 SVG、沒傳完的圖片或任意路徑。下載使用 `Content-Disposition`，檔名以 UTF-8 編碼，可使用中文。
+圖片單檔上限 512 MB（HEIC／HEIF 為 64 MB）、不限邊長也不設像素上限（改由記憶體預算保護，不足時回 422 `media_memory`），支援 JPG、PNG、WebP、HEIC／HEIF；HEIC 原檔照存、預覽與縮圖一律是 WebP（`variant=view|card|thumb`），預覽產生失敗時回 503 `preview_unavailable`；原檔不重新編碼；伺服器會驗證實際圖片內容並依內容決定格式，不接受 SVG、沒傳完的圖片或任意路徑。下載使用 `Content-Disposition`，檔名以 UTF-8 編碼，可使用中文。
 
 ## 輸入限制
 

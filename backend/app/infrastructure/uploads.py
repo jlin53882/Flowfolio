@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import shutil
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -21,10 +22,32 @@ from PIL import ExifTags, Image
 from ..core.config import Settings
 from ..core.errors import DomainError
 from .files import discard_files
-from .images import IMAGE_FORMATS, decode_slot
+from .heif import (
+    heif_mime,
+    is_heif_container,
+    open_primary,
+    read_head,
+)
+from .images import IMAGE_FORMATS, decode_estimate, decode_slot, ensure_webp_fits
+from .memory import ensure_fits, fits
 from .storage import ensure_free_space
 
-ALLOWED_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+# 實際格式（由內容判斷）對應的存檔副檔名；HEIC／HEIF 原檔照存，不轉檔。
+logger = logging.getLogger(__name__)
+
+ALLOWED_TYPES = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/heic": ".heic",
+    "image/heif": ".heif",
+    "image/heic-sequence": ".heics",
+    "image/heif-sequence": ".heifs",
+}
+# 所有可能出現的圖片副檔名（含舊資料匯入的 .jpeg）：備份與匯入都由這裡衍生，不各自維護一份。
+IMAGE_SUFFIXES = {*ALLOWED_TYPES.values(), ".jpeg"}
+# 用戶端宣告的類型只用來初篩；真正的格式一律以內容為準。
+DECLARED_TYPES = set(ALLOWED_TYPES)
 # 有些用戶端（例如 iOS 捷徑）不會替檔案標明格式；這時只看檔案內容判斷。
 UNLABELED_TYPES = {None, "", "application/octet-stream"}
 # MPO 是部分手機拍的 JPEG（同一檔多張圖），瀏覽器當成 JPEG 顯示。
@@ -34,7 +57,7 @@ FORMAT_TO_TYPE = {
     "PNG": "image/png",
     "WEBP": "image/webp",
 }
-# 不限邊長；只靠 Pillow 的解壓縮炸彈保護擋掉超過約 1.78 億像素的圖片。
+# 不限邊長與像素；解碼前依估計記憶體與可用量比較（memory.py），不足時才拒絕。
 # 正常照片不會碰到這個檔案大小。
 MAX_FILE_BYTES = 512 * 1024**2
 
@@ -66,12 +89,25 @@ def _exif_date(image: Image.Image) -> date | None:
         return None
 
 
+def _verify_heif(source: BinaryIO | Path) -> tuple[date | None, str]:
+    mime = heif_mime(source)
+    # 完整解碼主圖才算驗證過；離開前就釋放解碼出的圖片。
+    with open_primary(source) as image:
+        return _exif_date(image), mime
+
+
 def _verify(source: BinaryIO | Path) -> tuple[date | None, str]:
+    if is_heif_container(read_head(source, 12)):
+        return _verify_heif(source)
+    ensure_webp_fits(source)
     # 獨立成函式：回傳時解碼出的圖片就釋放，仍在解碼名額內。
     with Image.open(source, formats=IMAGE_FORMATS) as image:
         mime = FORMAT_TO_TYPE[image.format or ""]
-        # 沒有 EXIF 的 PNG，讀拍攝日期時就會整張解碼。
-        taken = _exif_date(image)
+        estimate = decode_estimate(image)
+        if mime != "image/png":  # PNG 只逐段核對，驗證本身不解碼
+            ensure_fits(estimate)
+        # 沒有 EXIF 的 PNG 讀拍攝日期時會整張解碼；記憶體不夠時寧可不讀日期。
+        taken = _exif_date(image) if mime != "image/png" or fits(estimate) else None
     with Image.open(source, formats=IMAGE_FORMATS) as image:
         if mime == "image/png":
             image.verify()  # 逐段核對檢查碼，不必解碼
@@ -82,14 +118,38 @@ def _verify(source: BinaryIO | Path) -> tuple[date | None, str]:
     return taken, mime
 
 
+def _log_rejected(source: BinaryIO | Path, error: Exception) -> None:
+    """驗證失敗時留下例外類型與檔頭前 16 位元組（十六進位），事後才查得出是什麼檔案。"""
+    try:
+        head = read_head(source, 16).hex(" ")
+    except OSError:
+        head = "（讀不到）"
+    logger.warning("圖片驗證失敗：%s：%s；檔頭 %s", type(error).__name__, error, head)
+
+
 def inspect_image(source: BinaryIO | Path) -> tuple[date | None, str]:
     """驗證圖片內容，回傳 EXIF 拍攝日期與實際格式（MIME）；不改動圖片本身。"""
     try:
         with decode_slot(source):
             taken, mime = _verify(source)
-    except Image.DecompressionBombError as exc:
-        raise DomainError("圖片像素數量過大，無法處理", 422, "media_dimensions") from exc
+    except DomainError:
+        raise  # 檔案太大、像素太多等明確的原因不要被改寫成「內容無法驗證」
+    except MemoryError as exc:
+        raise DomainError(
+            "圖片太大，伺服器記憶體不足以處理；原檔未受影響，請稍後再試", 422, "media_memory"
+        ) from exc
+    except Image.UnidentifiedImageError as exc:
+        _log_rejected(source, exc)
+        raise DomainError(
+            "無法辨識這個檔案的圖片格式（支援 JPG、PNG、WebP、HEIC）", 422, "invalid_media"
+        ) from exc
     except Exception as exc:
+        _log_rejected(source, exc)
+        # 手機傳到一半中斷或檔案損壞時，Pillow 會回報被截斷或資料中斷。
+        if "truncated" in str(exc) or "broken data stream" in str(exc):
+            raise DomainError(
+                "圖片檔案不完整（可能沒有傳完或已損壞），請重新傳送", 422, "invalid_media"
+            ) from exc
         raise DomainError("圖片內容無法驗證", 422, "invalid_media") from exc
     return taken, mime
 
@@ -110,8 +170,11 @@ async def store_images(
     created: list[Path] = []
     try:
         for file in files:
-            if file.content_type not in ALLOWED_TYPES and file.content_type not in UNLABELED_TYPES:
-                raise DomainError("只接受 JPG、PNG 或 WebP 圖片", 422, "invalid_media_type")
+            declared = (file.content_type or "").split(";")[0].strip().lower()
+            if declared not in DECLARED_TYPES and declared not in UNLABELED_TYPES:
+                raise DomainError(
+                    "只接受 JPG、PNG、WebP 或 HEIC 圖片", 422, "invalid_media_type"
+                )
             size = file.size or 0
             if size > MAX_FILE_BYTES:
                 raise DomainError("檔案超過 512 MB，不是一般照片的大小", 413, "file_too_large")

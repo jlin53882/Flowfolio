@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test";
 const image = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3C/svg%3E";
 const names = (count) => Array.from({ length: count }, (_, index) => `批次${index + 1}.png`);
 const png = (name) => ({ name, mimeType: "image/png", buffer: Buffer.from(name) });
-const heic = { name: "p.heic", mimeType: "image/heic", buffer: Buffer.from("x") };
+const unsupported = { name: "p.gif", mimeType: "image/gif", buffer: Buffer.from("x") }; // 不支援的格式
 
 const picture = (name, index) => ({ id: `m${index}`, original_name: name, taken_date: "2020-12-31", url: image, thumb_url: image, card_url: image, view_url: image });
 
@@ -112,12 +112,32 @@ for (const target of TARGETS) {
       });
     }
 
-    test("混入 HEIC 時挑掉它，其他照傳", async ({ page }) => {
+    test("混入不支援格式時挑掉它，其他照傳", async ({ page }) => {
       const state = await mockServer(page, target);
-      await openAndUpload(page, target, [png("批次1.png"), heic, png("批次2.png")]);
-      await expect(toastWith(page, "已上傳 2 張，1 張沒有成功（p.heic：不是 JPG、PNG 或 WebP 圖片")).toBeVisible();
+      await openAndUpload(page, target, [png("批次1.png"), unsupported, png("批次2.png")]);
+      await expect(toastWith(page, "已上傳 2 張，1 張沒有成功（p.gif：不是 JPG、PNG、WebP 或 HEIC 圖片")).toBeVisible();
       expect(state.requests).toEqual(expect.arrayContaining(["批次1.png", "批次2.png"]));
       expect(state.requests).toHaveLength(2);
+    });
+
+    test("收 HEIC：類型是 image/heic、空白或 octet-stream、雙副檔名都照傳", async ({ page }) => {
+      const state = await mockServer(page, target);
+      const file = (name, mimeType) => ({ name, mimeType, buffer: Buffer.from(name) });
+      await openAndUpload(page, target, [
+        file("IMG_1.HEIC", "image/heic"),
+        file("IMG_4984.HEIC.heif", ""),
+        file("IMG_3.heif", "application/octet-stream"),
+        file("IMG_4.jpg", ""),
+      ]);
+      await expect(toastWith(page, "已上傳 4 張")).toBeVisible();
+      expect(state.requests).toHaveLength(4);
+    });
+
+    test("空白類型但副檔名不是圖片時挑掉", async ({ page }) => {
+      const state = await mockServer(page, target);
+      await openAndUpload(page, target, [png("批次1.png"), { name: "photo.heic.exe", mimeType: "", buffer: Buffer.from("x") }]);
+      await expect(toastWith(page, "已上傳 1 張，1 張沒有成功（photo.heic.exe：")).toBeVisible();
+      expect(state.requests).toHaveLength(1);
     });
 
     test("已經有的照片另外說明", async ({ page }) => {
@@ -177,7 +197,7 @@ for (const target of TARGETS) {
   });
 }
 
-test("新增作品混入 HEIC：照樣建立作品並上傳合格的圖片", async ({ page }) => {
+test("新增作品混入不支援格式：照樣建立作品並上傳合格的圖片", async ({ page }) => {
   const state = await mockServer(page, TARGETS[1]);
   const created = [];
   await page.route("**/api/v1/portfolio", async (route) => {
@@ -188,9 +208,9 @@ test("新增作品混入 HEIC：照樣建立作品並上傳合格的圖片", asy
   await page.goto("/#/portfolio");
   await page.getByRole("button", { name: "＋ 新增作品" }).click();
   await page.locator('[name="project"]').fill("混合");
-  await page.locator('[name="files"]').setInputFiles([png("批次1.png"), heic]);
+  await page.locator('[name="files"]').setInputFiles([png("批次1.png"), unsupported]);
   await page.getByRole("button", { name: "新增作品", exact: true }).click();
-  await expect(toastWith(page, "已上傳 1 張，1 張沒有成功（p.heic：")).toBeVisible();
+  await expect(toastWith(page, "已上傳 1 張，1 張沒有成功（p.gif：")).toBeVisible();
   expect(created).toHaveLength(1);
   expect(state.requests).toEqual(["批次1.png"]);
   await expect(page.locator(".form-error:visible")).toHaveCount(0);
@@ -229,7 +249,7 @@ test("已上傳過的照片打 ✓ 且預設不勾選，可手動加減", async 
   await page.getByRole("button", { name: TARGETS[1].open }).click();
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "⬆ 上傳照片" }).first().click();
-  await (await chooser).setFiles([...names(3).map(png), heic]);
+  await (await chooser).setFiles([...names(3).map(png), unsupported]);
   const tiles = page.locator(".picker-tile");
   await expect(tiles).toHaveCount(4);
   await expect(tiles.nth(0)).toHaveAttribute("aria-pressed", "false");
@@ -239,7 +259,7 @@ test("已上傳過的照片打 ✓ 且預設不勾選，可手動加減", async 
   await expect(tiles.nth(3).locator(".picker-badge.bad")).toBeVisible();
   await tiles.nth(2).click();
   await page.getByRole("button", { name: "上傳 1 張", exact: true }).click();
-  await expect(toastWith(page, "已上傳 1 張，1 張沒有成功（p.heic：")).toBeVisible();
+  await expect(toastWith(page, "已上傳 1 張，1 張沒有成功（p.gif：")).toBeVisible();
   expect(state.requests).toEqual(["批次2.png"]);
 });
 

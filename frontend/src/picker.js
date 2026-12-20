@@ -22,7 +22,17 @@ function thumbnails(root) {
     watch(node, file) {
       const image = node.querySelector("img");
       // 瀏覽器解不開的格式（例如 HEIC）不顯示破圖圖示。
-      image.addEventListener("error", () => { image.style.visibility = "hidden"; });
+      // 瀏覽器預覽不了的 HEIC 改放文字標籤，仍可勾選；上傳後由伺服器產生預覽。
+      image.addEventListener("error", () => {
+        image.style.visibility = "hidden";
+        if (!node.querySelector(".picker-format")) {
+          const label = document.createElement("span");
+          label.className = "picker-format";
+          label.setAttribute("aria-hidden", "true");
+          label.textContent = (file.name.match(/\.([a-z0-9]+)$/i)?.[1] || "圖片").toUpperCase();
+          node.append(label);
+        }
+      });
       image.addEventListener("load", () => { image.style.visibility = ""; });
       files.set(node, file);
       observer.observe(node);
@@ -55,7 +65,7 @@ export function createPicker({ el, button }, { files, existing = [], failed = ne
     const parts = [`已選 ${count((item) => item.on)}／${items.length} 張`];
     if (done) parts.push(`${done} 張已上傳過（✓）`);
     if (retry) parts.push(`${retry} 張上次沒成功（!）`);
-    if (bad) parts.push(`${bad} 張不是 JPG、PNG、WebP（!）`);
+    if (bad) parts.push(`${bad} 張不是 JPG、PNG、WebP、HEIC（!）`);
     summary.textContent = parts.join("・");
     items.forEach((item) => item.node.setAttribute("aria-pressed", String(item.on)));
     onChange?.(count((item) => item.on));

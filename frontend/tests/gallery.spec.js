@@ -210,7 +210,7 @@ test("混入格式不符的檔案時，其他照片照傳", async ({ page }) => 
   const state = await mockGallery(page, { photos: sample });
   const note = { name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("hello") };
   await openAlbumAndUpload(page, [...pngs(2), note]);
-  await expect(page.locator(".toast.error", { hasText: "已上傳 2 張，1 張沒有成功（note.txt：不是 JPG、PNG 或 WebP" })).toBeVisible();
+  await expect(page.locator(".toast.error", { hasText: "已上傳 2 張，1 張沒有成功（note.txt：不是 JPG、PNG、WebP 或 HEIC" })).toBeVisible();
   expect(state.uploads).toBe(2);
 });
 
@@ -228,7 +228,7 @@ test("格式不符的檔案在送出前就被擋下", async ({ page }) => {
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "⬆ 上傳照片" }).click();
   await (await chooser).setFiles({ name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("hello") });
-  await expect(page.locator(".toast.error", { hasText: "不是 JPG、PNG 或 WebP" })).toBeVisible();
+  await expect(page.locator(".toast.error", { hasText: "不是 JPG、PNG、WebP 或 HEIC" })).toBeVisible();
   expect(state.uploads).toBe(0);
   await expect(page.locator(".gallery-photo")).toHaveCount(3);
 });

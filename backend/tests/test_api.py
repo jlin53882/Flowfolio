@@ -426,7 +426,7 @@ def test_portfolio_batch_with_bad_file_still_stores_nothing(client):
     assert not list((get_settings().media_dir / item_id).glob("*"))
 
 
-def test_images_wider_than_8000px_are_accepted_but_bombs_are_not(client, monkeypatch):
+def test_images_wider_than_8000px_are_accepted_and_pixels_are_not_capped(client, monkeypatch):
     stream = io.BytesIO()
     Image.new("L", (9000, 10)).save(stream, format="PNG")
     work = _work(client, "長圖")
@@ -435,14 +435,50 @@ def test_images_wider_than_8000px_are_accepted_but_bombs_are_not(client, monkeyp
     part = [("files", ("wide.png", stream.getvalue(), "image/png"))]
     assert client.post(f"/api/v1/gallery/albums/{album}/photos", files=part).status_code == 201
 
-    # Pillow 超過上限兩倍才拒絕；把上限調小，不用真的產生上億像素的檔案。
-    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
-    for response in (
-        _add(client, _work(client, "炸彈"), ("bomb.png", stream.getvalue())),
-        client.post(f"/api/v1/gallery/albums/{album}/photos", files=part),
-    ):
-        assert response.status_code == 422
-        assert response.json()["error"]["code"] == "media_dimensions"
+    # 沒有固定的像素上限：Pillow 的解壓縮炸彈保護也是關的。
+    assert Image.MAX_IMAGE_PIXELS is None
+
+
+def test_memory_budget_replaces_the_pixel_cap(client, monkeypatch):
+    from app.infrastructure import memory
+
+    album = client.post("/api/v1/gallery/albums", json={"name": "記憶體"}).json()["id"]
+    webp = io.BytesIO()
+    Image.new("RGB", (300, 300)).save(webp, format="WEBP")
+    png = io.BytesIO()
+    Image.new("RGB", (300, 300)).save(png, format="PNG")
+    url = f"/api/v1/gallery/albums/{album}/photos"
+    # 預算很小：WebP 要整張解碼，所以拒絕並說明原因；PNG 只逐段核對，不受影響。
+    monkeypatch.setattr(memory, "budget_bytes", lambda: 100_000)
+    refused = client.post(url, files=[("files", ("a.webp", webp.getvalue(), "image/webp"))])
+    assert refused.status_code == 422
+    assert refused.json()["error"]["code"] == "media_memory"
+    assert "記憶體" in refused.json()["error"]["message"]
+    as_png = [("files", ("a.png", png.getvalue(), "image/png"))]
+    assert client.post(url, files=as_png).status_code == 201
+    monkeypatch.undo()
+    as_webp = [("files", ("a.webp", webp.getvalue(), "image/webp"))]
+    assert client.post(url, files=as_webp).status_code == 201
+
+
+def test_webp_header_size_is_read_without_decoding():
+    from app.infrastructure.memory import webp_pixels
+
+    for kwargs in ({}, {"lossless": True}):
+        data = io.BytesIO()
+        Image.new("RGB", (321, 123)).save(data, format="WEBP", **kwargs)
+        assert webp_pixels(data.getvalue()[:32]) == 321 * 123
+    assert webp_pixels(b"not webp") is None
+
+
+def test_rejected_image_logs_the_exception_and_header(client, caplog):
+    album = client.post("/api/v1/gallery/albums", json={"name": "紀錄"}).json()["id"]
+    url = f"/api/v1/gallery/albums/{album}/photos"
+    with caplog.at_level("WARNING"):
+        junk = ("x.jpg", b"\xff\xd8\xff\xe0junkjunkjunk", "image/jpeg")
+        response = client.post(url, files=[("files", junk)])
+    assert response.status_code == 422
+    assert any("圖片驗證失敗" in r.message and "ff d8 ff e0" in r.message for r in caplog.records)
 
 
 def test_only_one_very_large_image_is_decoded_at_a_time():

@@ -20,6 +20,7 @@ from ..core.config import Settings
 from ..core.errors import DomainError
 from .files import media_lock
 from .storage import ensure_free_space
+from .uploads import IMAGE_SUFFIXES
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +106,7 @@ def _add_file(archive: zipfile.ZipFile, source: BinaryIO, path: Path, name: str)
     """邊讀邊寫進 ZIP，同時算 SHA-256；清單記的就是真正寫進去的內容。"""
     entry = zipfile.ZipInfo.from_file(path, name, strict_timestamps=False)
     # 照片本身已是壓縮格式，再壓一次幾乎不會變小，只會拖慢備份。
-    is_image = path.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")
+    is_image = path.suffix.lower() in IMAGE_SUFFIXES
     entry.compress_type = zipfile.ZIP_STORED if is_image else zipfile.ZIP_DEFLATED
     digest = hashlib.sha256()
     size = 0

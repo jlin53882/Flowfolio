@@ -18,8 +18,20 @@ from typing import BinaryIO
 from PIL import Image, ImageOps
 
 from ..core.config import Settings
+from .heif import ICC_MAX_BYTES, is_heif_container, open_primary, read_head
+from .memory import (
+    JPEG_BASELINE_BYTES_PER_PIXEL,
+    JPEG_PROGRESSIVE_BYTES_PER_PIXEL,
+    PNG_BYTES_PER_PIXEL,
+    WEBP_BYTES_PER_PIXEL,
+    ensure_fits,
+    webp_pixels,
+)
 
 logger = logging.getLogger(__name__)
+
+# 不設像素上限（Pillow 的解壓縮炸彈保護也關掉）；改由 memory.py 的記憶體預算保護。
+Image.MAX_IMAGE_PIXELS = None
 
 # 只用這幾種解碼器開圖；手機的 MPO 由 JPEG 解碼器開啟。
 IMAGE_FORMATS = ("JPEG", "PNG", "WEBP")
@@ -40,16 +52,12 @@ _large_decode = threading.Lock()
 
 
 def _needs_slot(source: BinaryIO | Path) -> bool:
-    """只讀檔頭判斷。WebP 一開檔就配置整張的緩衝區，所以一律算大圖。"""
+    """只讀檔頭判斷。WebP 一開檔就配置整張的緩衝區，HEIC 解碼也很吃記憶體，所以一律算大圖。"""
     try:
-        if isinstance(source, Path):
-            with source.open("rb") as handle:
-                head = handle.read(12)
-        else:
-            source.seek(0)
-            head = source.read(12)
-            source.seek(0)
+        head = read_head(source, 12)
         if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+            return True
+        if is_heif_container(head):
             return True
         with Image.open(source, formats=("JPEG", "PNG")) as image:
             return image.width * image.height > LARGE_PIXELS
@@ -65,6 +73,25 @@ def decode_slot(source: BinaryIO | Path) -> Iterator[None]:
         return
     with _large_decode:
         yield
+
+
+def decode_estimate(image: Image.Image) -> float:
+    """已開檔（只讀了標頭）的圖片，解碼大約要用多少位元組。"""
+    pixels = image.width * image.height
+    if image.format == "PNG":
+        return pixels * PNG_BYTES_PER_PIXEL
+    if image.format in ("JPEG", "MPO"):
+        progressive = image.info.get("progressive") or image.info.get("progression")
+        rate = JPEG_PROGRESSIVE_BYTES_PER_PIXEL if progressive else JPEG_BASELINE_BYTES_PER_PIXEL
+        return pixels * rate
+    return 0
+
+
+def ensure_webp_fits(source: BinaryIO | Path) -> None:
+    """WebP 一開檔就整張配置，所以開檔前先用檔頭宣告的尺寸估計。"""
+    pixels = webp_pixels(read_head(source, 32))
+    if pixels:
+        ensure_fits(pixels * WEBP_BYTES_PER_PIXEL)
 
 
 def variant_path(settings: Settings, media_id: str, variant: str) -> Path:
@@ -97,24 +124,36 @@ def cancel_queued_variants() -> None:
         future.cancel()
 
 
+def _save_variants(image: Image.Image, targets: dict[str, Path], **options: object) -> None:
+    if image.mode not in ("RGB", "RGBA"):
+        image = image.convert("RGBA" if image.has_transparency_data else "RGB")
+    # 由大到小依序縮放，每一級沿用上一級結果。
+    for name, size in sorted(VARIANT_SIZES.items(), key=lambda row: -row[1]):
+        image.thumbnail((size, size))
+        temporary = targets[name].with_name(f".{uuid.uuid4().hex}.tmp")
+        try:
+            image.save(temporary, "WEBP", quality=80, method=2, **options)
+            os.replace(temporary, targets[name])
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def _render(source: Path, targets: dict[str, Path]) -> None:
     # 獨立成函式：回傳時解碼出的圖片就釋放，仍在名額內。
+    if is_heif_container(read_head(source, 12)):
+        # 方向已由解碼器套用（EXIF 方向歸 1）；帶上原本的色彩描述，瀏覽器才會正確顯示 Display P3。
+        with open_primary(source) as image:
+            icc = image.info.get("icc_profile")
+            keep = isinstance(icc, bytes) and 0 < len(icc) <= ICC_MAX_BYTES
+            _save_variants(image, targets, **({"icc_profile": icc} if keep else {}))
+        return
+    ensure_webp_fits(source)
     with Image.open(source, formats=IMAGE_FORMATS) as original:
         largest = max(VARIANT_SIZES.values())
+        ensure_fits(decode_estimate(original) + largest * largest * 4)
         # JPEG 可直接以較低解析度解碼，大幅縮短大圖的處理時間。
         original.draft("RGB", (largest, largest))
-        image = ImageOps.exif_transpose(original)
-        if image.mode not in ("RGB", "RGBA"):
-            image = image.convert("RGBA" if image.has_transparency_data else "RGB")
-        # 由大到小依序縮放，每一級沿用上一級結果。
-        for name, size in sorted(VARIANT_SIZES.items(), key=lambda row: -row[1]):
-            image.thumbnail((size, size))
-            temporary = targets[name].with_name(f".{uuid.uuid4().hex}.tmp")
-            try:
-                image.save(temporary, "WEBP", quality=80, method=2)
-                os.replace(temporary, targets[name])
-            finally:
-                temporary.unlink(missing_ok=True)
+        _save_variants(ImageOps.exif_transpose(original), targets)
 
 
 def _make_variants(settings: Settings, media_id: str, source: Path) -> bool:
