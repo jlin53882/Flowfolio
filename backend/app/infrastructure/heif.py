@@ -36,8 +36,9 @@ HEIC_SEQUENCE_BRANDS = {b"hevc", b"hevx", b"hevm", b"hevs"}
 HEIF_BRANDS = {b"mif1"}
 HEIF_SEQUENCE_BRANDS = {b"msf1"}
 # 這些品牌出現在主要或相容品牌裡，就不是這次要支援的照片格式。
-REFUSED_BRANDS = {b"avif", b"avis"}
+REFUSED_BRANDS = {b"avif", b"avis", b"qt  ", b"mp41", b"mp42"}
 
+HEIF_SUFFIXES = {".heic", ".heif", ".hif", ".heics", ".heifs"}
 HEIC_MIME = "image/heic"
 HEIF_MIME = "image/heif"
 HEIC_SEQUENCE_MIME = "image/heic-sequence"
@@ -90,14 +91,17 @@ def heif_mime(source: BinaryIO | Path) -> str:
     raise ValueError("不支援的 HEIF 品牌")
 
 
-def check_file_size(source: BinaryIO | Path) -> None:
-    """用實際大小檢查（不只信用戶端或框架回報的大小）。"""
+def file_size(source: BinaryIO | Path) -> int:
+    """實際大小（不只信用戶端或框架回報的大小）。"""
     if isinstance(source, Path):
-        size = source.stat().st_size
-    else:
-        size = source.seek(0, 2)
-        source.seek(0)
-    if size > HEIF_MAX_BYTES:
+        return source.stat().st_size
+    size = source.seek(0, 2)
+    source.seek(0)
+    return size
+
+
+def check_file_size(source: BinaryIO | Path) -> None:
+    if file_size(source) > HEIF_MAX_BYTES:
         raise DomainError("HEIC 檔案超過 64 MB，不是一般照片的大小", 413, "file_too_large")
 
 
@@ -117,20 +121,24 @@ def open_primary(source: BinaryIO | Path) -> Iterator[Image.Image]:
     check_file_size(source)
     heif_mime(source)  # 每個入口（上傳驗證、縮圖、匯入）都先過品牌檢查
     handle = source.open("rb") if isinstance(source, Path) else source
+    container = primary = image = None
     try:
         handle.seek(0)
         container = pillow_heif.open_heif(handle, convert_hdr_to_8bit=True)
         if not 1 <= len(container) <= HEIF_MAX_IMAGES:
             raise DomainError("HEIC 容器內的圖片數量不合理", 422, "media_complexity")
         primary = container[container.primary_index]
-        _check_pixels(*primary.size)  # 解碼前先看宣告的尺寸
+        declared = primary.size
+        _check_pixels(*declared)  # 解碼前先看宣告的尺寸
         primary.load()
-        _check_pixels(*primary.size)  # 解碼後實際的尺寸
+        if primary.size != declared:  # 解碼後尺寸不同才重算；同尺寸不能把自己的配置再算一次
+            _check_pixels(*primary.size)
         image = primary.to_pillow()
-        try:
-            yield image
-        finally:
-            image.close()
+        yield image
     finally:
+        if image is not None:
+            image.close()
+        # 例外的 traceback 會抓住這個函式的區域變數；先放掉，解碼出的圖片才不會多活。
+        container = primary = image = None
         if isinstance(source, Path):
             handle.close()

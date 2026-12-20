@@ -397,7 +397,8 @@ td.numeric, th.numeric { text-align: right; }
 .picker-badge { position: absolute; top: 4px; right: 4px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; color: #fff; font-size: 14px; font-weight: 800; }
 .picker-badge.done { background: #1f9d55; }
 .picker-badge.bad { background: #d33b4f; }
-.picker-format { position: absolute; inset: 0; display: grid; place-items: center; font-size: 13px; font-weight: 800; letter-spacing: 0.04em; color: #5b6b7a; background: #eef2f6; pointer-events: none; }
+.picker-check, .picker-badge { z-index: 1; }
+.picker-format { z-index: 0; position: absolute; inset: 0; display: grid; place-items: center; font-size: 13px; font-weight: 800; letter-spacing: 0.04em; color: #5b6b7a; background: #eef2f6; pointer-events: none; }
 .picker-dialog { width: min(720px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 16px; border: 1px solid var(--glass-border); border-radius: 16px; background: #f3f8fc; color: var(--ink); }
 .picker-dialog[open] { display: grid; gap: 12px; }
 .picker-dialog::backdrop { background: rgb(2 8 20 / 60%); }

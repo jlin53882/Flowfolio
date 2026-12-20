@@ -100,6 +100,8 @@ def test_brands_decide_the_stored_type():
     # compatible brands 裡藏 avif 也要擋；長度沒有對齊四位元組也不收。
     with pytest.raises(ValueError):
         heif.heif_mime(io.BytesIO(data.replace(b"miaf", b"avif", 1)))
+    with pytest.raises(ValueError):  # 影片品牌藏在相容品牌裡也不收
+        heif.heif_mime(io.BytesIO(data.replace(b"miaf", b"qt  ", 1)))
     with pytest.raises(ValueError):
         heif.heif_mime(io.BytesIO(b"\x00\x00\x00\x15ftypheic" + b"\0" * 20))
 
@@ -133,13 +135,14 @@ def test_heic_file_size_limit_and_memory_budget(client, monkeypatch):
     from app.infrastructure import memory
 
     album = make_album(client)
-    monkeypatch.setattr(heif, "HEIF_MAX_BYTES", 100)
-    response = upload(client, album["id"], ("big.heic", heic(), "image/heic"))
-    assert (response.status_code, response.json()["error"]["code"]) == (413, "file_too_large")
-    monkeypatch.undo()
-    monkeypatch.setattr(memory, "budget_bytes", lambda: 1000)
-    response = upload(client, album["id"], ("big.heic", heic(), "image/heic"))
-    assert (response.status_code, response.json()["error"]["code"]) == (422, "media_memory")
+    with monkeypatch.context() as patch:
+        patch.setattr(heif, "HEIF_MAX_BYTES", 100)
+        response = upload(client, album["id"], ("big.heic", heic(), "image/heic"))
+        assert (response.status_code, response.json()["error"]["code"]) == (413, "file_too_large")
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "budget_bytes", lambda: 1000)
+        response = upload(client, album["id"], ("big.heic", heic(), "image/heic"))
+        assert (response.status_code, response.json()["error"]["code"]) == (422, "media_memory")
 
 
 def test_memory_is_checked_before_the_image_is_decoded(monkeypatch):

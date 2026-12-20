@@ -29,7 +29,7 @@ from ..schemas import MAX_HOURS, MAX_INCOME
 from ..services import parse_time
 from .backup import sha256_file
 from .files import discard_files
-from .heif import HEIF_MIMES
+from .heif import HEIF_MIMES, HEIF_SUFFIXES
 from .uploads import ALLOWED_TYPES, IMAGE_SUFFIXES, inspect_image
 
 LEGACY_CATEGORIES = ("works", "todos", "practice", "portfolio")
@@ -268,11 +268,9 @@ def run_legacy_import(
                         target_id = item.id
                         for position, (resolved, mime, size, digest) in enumerate(resolved_images):
                             # HEIC／HEIF 依內容決定副檔名（常見 IMG_0001.HEIC.heif 這類雙副檔名）。
-                            suffix = (
-                                ALLOWED_TYPES[mime]
-                                if mime in HEIF_MIMES
-                                else resolved.suffix.lower()
-                            )
+                            suffix = resolved.suffix.lower()
+                            if mime in HEIF_MIMES or suffix in HEIF_SUFFIXES:
+                                suffix = ALLOWED_TYPES[mime]  # 存檔副檔名與實際內容一致
                             storage_key = f"{item.id}/{digest}{suffix}"
                             destination = settings.media_dir / storage_key
                             destination.parent.mkdir(parents=True, exist_ok=True)

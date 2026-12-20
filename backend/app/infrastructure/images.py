@@ -18,12 +18,13 @@ from typing import BinaryIO
 from PIL import Image, ImageOps
 
 from ..core.config import Settings
-from .heif import ICC_MAX_BYTES, is_heif_container, open_primary, read_head
+from .heif import ICC_MAX_BYTES, file_size, is_heif_container, open_primary, read_head
 from .memory import (
     JPEG_BASELINE_BYTES_PER_PIXEL,
     JPEG_PROGRESSIVE_BYTES_PER_PIXEL,
     PNG_BYTES_PER_PIXEL,
     WEBP_BYTES_PER_PIXEL,
+    WEBP_FILE_FACTOR,
     ensure_fits,
     webp_pixels,
 )
@@ -91,7 +92,7 @@ def ensure_webp_fits(source: BinaryIO | Path) -> None:
     """WebP 一開檔就整張配置，所以開檔前先用檔頭宣告的尺寸估計。"""
     pixels = webp_pixels(read_head(source, 32))
     if pixels:
-        ensure_fits(pixels * WEBP_BYTES_PER_PIXEL)
+        ensure_fits(pixels * WEBP_BYTES_PER_PIXEL + file_size(source) * WEBP_FILE_FACTOR)
 
 
 def variant_path(settings: Settings, media_id: str, variant: str) -> Path:
@@ -150,9 +151,14 @@ def _render(source: Path, targets: dict[str, Path]) -> None:
     ensure_webp_fits(source)
     with Image.open(source, formats=IMAGE_FORMATS) as original:
         largest = max(VARIANT_SIZES.values())
-        ensure_fits(decode_estimate(original) + largest * largest * 4)
+        # 漸進式 JPEG 即使縮小解碼也要整張的係數緩衝區，所以先用原尺寸估計這一項。
+        coefficients = decode_estimate(original) if original.format in ("JPEG", "MPO") else 0
         # JPEG 可直接以較低解析度解碼，大幅縮短大圖的處理時間。
         original.draft("RGB", (largest, largest))
+        # draft 不一定縮得了（例如又寬又矮的圖）：用實際解碼後的尺寸估計，再加轉向與縮圖的副本。
+        decoded = original.width * original.height * 3
+        other = decode_estimate(original) if original.format not in ("JPEG", "MPO") else 0
+        ensure_fits(max(coefficients, other) + decoded * 3)
         _save_variants(ImageOps.exif_transpose(original), targets)
 
 

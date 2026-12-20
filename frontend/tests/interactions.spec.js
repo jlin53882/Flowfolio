@@ -205,6 +205,21 @@ test("連點新增只會建立一件作品，送出後畫面立刻更新", async
   expect(creates).toHaveLength(1);
 });
 
+test("HEIC 選得起來：預覽不了時放格式標籤，且不蓋住勾選標記", async ({ page }) => {
+  await mockApi(page, { portfolio: [] });
+  await page.goto("/#/portfolio");
+  await page.getByRole("button", { name: "＋ 新增作品" }).click();
+  await page.locator('[name="files"]').setInputFiles({ name: "IMG_4984.HEIC.heif", mimeType: "", buffer: Buffer.from("x") });
+  const tile = page.locator(".picker-tile");
+  await expect(tile.locator(".picker-format")).toHaveText("HEIF");
+  await expect(page.locator(".picker-summary")).toContainText("已選 1／1 張");
+  const layers = await tile.evaluate((node) => ({
+    label: Number(getComputedStyle(node.querySelector(".picker-format")).zIndex),
+    check: Number(getComputedStyle(node.querySelector(".picker-check")).zIndex),
+  }));
+  expect(layers.check).toBeGreaterThan(layers.label);
+});
+
 test("圖片格式不符時在送出前就提示，不會建立作品", async ({ page }) => {
   await mockApi(page, { portfolio: [] });
   const writes = [];

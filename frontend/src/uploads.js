@@ -8,12 +8,12 @@ export const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp", "image/heic
 export const PHOTO_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".hif", ".heics", ".heifs"];
 // 檔案選擇器的 accept：Android 等系統不一定認得 image/heic，所以連副檔名一起列。
 export const PHOTO_ACCEPT = [...PHOTO_TYPES, ...PHOTO_EXTENSIONS].join(",");
-const PHOTO_EXTENSION = /\.(jpe?g|png|webp|heic|heif|hif|heics|heifs)$/i;
+const PHOTO_EXTENSION = new RegExp(`(${PHOTO_EXTENSIONS.map((ext) => ext.replace(".", "\\.")).join("|")})$`, "i");
 
 // 瀏覽器有時不回報類型（例如手機分享出來的 IMG_xxx.HEIC.heif）。這時看最後一個副檔名；
 // 完全沒有副檔名的交給伺服器依內容判斷。伺服器永遠以檔案內容為準，這裡只是省得白傳。
 export function isPhotoFile(file) {
-  const type = (file.type || "").toLowerCase();
+  const type = (file.type || "").split(";", 1)[0].trim().toLowerCase();
   if (PHOTO_TYPES.includes(type)) return true;
   if (type && type !== "application/octet-stream") return false;
   return PHOTO_EXTENSION.test(file.name) || !/\.[^./\\]+$/.test(file.name);

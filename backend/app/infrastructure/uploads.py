@@ -45,7 +45,10 @@ ALLOWED_TYPES = {
     "image/heif-sequence": ".heifs",
 }
 # 所有可能出現的圖片副檔名（含舊資料匯入的 .jpeg）：備份與匯入都由這裡衍生，不各自維護一份。
-IMAGE_SUFFIXES = {*ALLOWED_TYPES.values(), ".jpeg"}
+# .hif 只是 HEIF 的簡寫副檔名，不會用來存檔。
+IMAGE_SUFFIXES = {*ALLOWED_TYPES.values(), ".jpeg", ".hif"}
+# Pillow／pillow-heif 回報「檔案沒傳完或被截斷」時的關鍵字（小寫比對）。
+INCOMPLETE_WORDS = ("truncated", "broken data stream", "unexpected end of file", "被截斷")
 # 用戶端宣告的類型只用來初篩；真正的格式一律以內容為準。
 DECLARED_TYPES = set(ALLOWED_TYPES)
 # 有些用戶端（例如 iOS 捷徑）不會替檔案標明格式；這時只看檔案內容判斷。
@@ -107,7 +110,12 @@ def _verify(source: BinaryIO | Path) -> tuple[date | None, str]:
         if mime != "image/png":  # PNG 只逐段核對，驗證本身不解碼
             ensure_fits(estimate)
         # 沒有 EXIF 的 PNG 讀拍攝日期時會整張解碼；記憶體不夠時寧可不讀日期。
-        taken = _exif_date(image) if mime != "image/png" or fits(estimate) else None
+        # PNG 已經帶有 EXIF 時不必解碼就讀得到。
+        can_read = mime != "image/png" or "exif" in image.info or fits(estimate)
+        taken = _exif_date(image) if can_read else None
+        if mime == "image/webp":
+            image.load()  # WebP 開檔就整份讀進記憶體；同一次開檔完成驗證，不要再開第二次
+            return taken, mime
     with Image.open(source, formats=IMAGE_FORMATS) as image:
         if mime == "image/png":
             image.verify()  # 逐段核對檢查碼，不必解碼
@@ -124,7 +132,9 @@ def _log_rejected(source: BinaryIO | Path, error: Exception) -> None:
         head = read_head(source, 16).hex(" ")
     except OSError:
         head = "（讀不到）"
-    logger.warning("圖片驗證失敗：%s：%s；檔頭 %s", type(error).__name__, error, head)
+    # 第三方例外文字可能含換行或很長，壓成單行再寫。
+    reason = " ".join(str(error).split())[:200]
+    logger.warning("圖片驗證失敗：%s：%s；檔頭 %s", type(error).__name__, reason, head)
 
 
 def inspect_image(source: BinaryIO | Path) -> tuple[date | None, str]:
@@ -132,9 +142,11 @@ def inspect_image(source: BinaryIO | Path) -> tuple[date | None, str]:
     try:
         with decode_slot(source):
             taken, mime = _verify(source)
-    except DomainError:
-        raise  # 檔案太大、像素太多等明確的原因不要被改寫成「內容無法驗證」
+    except DomainError as exc:
+        _log_rejected(source, exc)
+        raise  # 檔案太大、記憶體不足等明確的原因不要被改寫成「內容無法驗證」
     except MemoryError as exc:
+        _log_rejected(source, exc)
         raise DomainError(
             "圖片太大，伺服器記憶體不足以處理；原檔未受影響，請稍後再試", 422, "media_memory"
         ) from exc
@@ -146,7 +158,7 @@ def inspect_image(source: BinaryIO | Path) -> tuple[date | None, str]:
     except Exception as exc:
         _log_rejected(source, exc)
         # 手機傳到一半中斷或檔案損壞時，Pillow 會回報被截斷或資料中斷。
-        if "truncated" in str(exc) or "broken data stream" in str(exc):
+        if any(word in str(exc).casefold() for word in INCOMPLETE_WORDS):
             raise DomainError(
                 "圖片檔案不完整（可能沒有傳完或已損壞），請重新傳送", 422, "invalid_media"
             ) from exc

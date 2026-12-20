@@ -33,7 +33,7 @@ function thumbnails(root) {
           node.append(label);
         }
       });
-      image.addEventListener("load", () => { image.style.visibility = ""; });
+      image.addEventListener("load", () => { image.style.visibility = ""; node.querySelector(".picker-format")?.remove(); });
       files.set(node, file);
       observer.observe(node);
     },

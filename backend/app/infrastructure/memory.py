@@ -19,6 +19,7 @@ BUDGET_FRACTION = 0.5
 
 # 每像素估計用量（位元組），來自實測：WebP 1.77 億像素約 2.8 GB；HEIC 9500 萬像素約 730 MB。
 WEBP_BYTES_PER_PIXEL = 16
+WEBP_FILE_FACTOR = 2  # Pillow 會把整份壓縮檔讀進記憶體，解碼器還會再留一份
 HEIF_BYTES_PER_PIXEL = 8
 PNG_BYTES_PER_PIXEL = 8
 JPEG_PROGRESSIVE_BYTES_PER_PIXEL = 6  # 漸進式 JPEG 即使縮小解碼也要整張的係數緩衝區
@@ -81,7 +82,8 @@ def available_bytes() -> int | None:
 
 def budget_bytes() -> int:
     available = available_bytes()
-    return int(available * BUDGET_FRACTION) if available else FALLBACK_BUDGET
+    # 0 是「已經沒有可用記憶體」，不能當成抓不到而給備援預算。
+    return FALLBACK_BUDGET if available is None else int(available * BUDGET_FRACTION)
 
 
 def fits(estimated: float) -> bool:

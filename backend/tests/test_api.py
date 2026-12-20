@@ -449,16 +449,80 @@ def test_memory_budget_replaces_the_pixel_cap(client, monkeypatch):
     Image.new("RGB", (300, 300)).save(png, format="PNG")
     url = f"/api/v1/gallery/albums/{album}/photos"
     # 預算很小：WebP 要整張解碼，所以拒絕並說明原因；PNG 只逐段核對，不受影響。
-    monkeypatch.setattr(memory, "budget_bytes", lambda: 100_000)
-    refused = client.post(url, files=[("files", ("a.webp", webp.getvalue(), "image/webp"))])
-    assert refused.status_code == 422
-    assert refused.json()["error"]["code"] == "media_memory"
-    assert "記憶體" in refused.json()["error"]["message"]
-    as_png = [("files", ("a.png", png.getvalue(), "image/png"))]
-    assert client.post(url, files=as_png).status_code == 201
-    monkeypatch.undo()
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "budget_bytes", lambda: 100_000)
+        refused = client.post(url, files=[("files", ("a.webp", webp.getvalue(), "image/webp"))])
+        assert refused.status_code == 422
+        assert refused.json()["error"]["code"] == "media_memory"
+        assert "記憶體" in refused.json()["error"]["message"]
+        as_png = [("files", ("a.png", png.getvalue(), "image/png"))]
+        assert client.post(url, files=as_png).status_code == 201
     as_webp = [("files", ("a.webp", webp.getvalue(), "image/webp"))]
     assert client.post(url, files=as_webp).status_code == 201
+
+
+def test_budget_of_zero_is_not_the_fallback(monkeypatch):
+    from app.infrastructure import memory
+
+    monkeypatch.setattr(memory, "available_bytes", lambda: 0)
+    assert memory.budget_bytes() == 0
+    monkeypatch.setattr(memory, "available_bytes", lambda: None)
+    assert memory.budget_bytes() == memory.FALLBACK_BUDGET
+    monkeypatch.setattr(memory, "available_bytes", lambda: 1000)
+    assert memory.budget_bytes() == 500
+
+
+def test_png_keeps_its_exif_date_even_when_memory_is_short(client, monkeypatch):
+    from app.infrastructure import memory
+
+    exif = Image.Exif()
+    exif.get_ifd(0x8769)[36867] = "2020:01:02 03:04:05"
+    png = io.BytesIO()
+    Image.new("RGB", (300, 300)).save(png, format="PNG", exif=exif.tobytes())
+    data = png.getvalue()
+    # Pillow 把 eXIf 放在影像資料之後；很多相機／工具放在之前，這時不必解碼就讀得到。
+    start = data.index(b"eXIf") - 4
+    chunk = data[start : start + 12 + int.from_bytes(data[start : start + 4], "big")]
+    data = data.replace(chunk, b"", 1)
+    first = data.index(b"IDAT") - 4
+    data = data[:first] + chunk + data[first:]
+    album = client.post("/api/v1/gallery/albums", json={"name": "日期"}).json()["id"]
+    monkeypatch.setattr(memory, "budget_bytes", lambda: 1000)
+    part = [("files", ("d.png", data, "image/png"))]
+    added = client.post(f"/api/v1/gallery/albums/{album}/photos", files=part).json()["added"]
+    assert added[0]["taken_date"] == "2020-01-02"
+
+
+def test_wide_jpeg_thumbnail_is_not_decoded_when_memory_is_short(client, monkeypatch):
+    from app.infrastructure import memory
+
+    stream = io.BytesIO()
+    Image.new("RGB", (6000, 2000), "#336699").save(stream, format="JPEG")
+    album = client.post("/api/v1/gallery/albums", json={"name": "寬圖"}).json()["id"]
+    part = [("files", ("w.jpg", stream.getvalue(), "image/jpeg"))]
+    photo = client.post(f"/api/v1/gallery/albums/{album}/photos", files=part).json()["added"][0]
+    assert client.get(photo["thumb_url"]).status_code == 200
+    settings = get_settings()
+    for path in settings.thumbnail_dir.iterdir():
+        path.unlink()
+    # draft 縮不了又寬又矮的圖；預算不夠時不解碼，改回原圖（JPEG 瀏覽器看得懂）。
+    monkeypatch.setattr(memory, "budget_bytes", lambda: 20_000_000)
+    fallback = client.get(photo["thumb_url"])
+    assert fallback.status_code == 200
+    assert fallback.content == stream.getvalue()
+    assert not list(settings.thumbnail_dir.iterdir())
+
+
+def test_webp_estimate_counts_the_compressed_file_too(client, monkeypatch):
+    from app.infrastructure import memory
+
+    data = io.BytesIO()
+    Image.new("RGB", (32, 32)).save(data, format="WEBP", exif=b"Exif\0\0" + b"0" * 200_000)
+    album = client.post("/api/v1/gallery/albums", json={"name": "壓縮檔"}).json()["id"]
+    monkeypatch.setattr(memory, "budget_bytes", lambda: 100_000)  # 32×32 本身只要 16 KB
+    part = [("files", ("m.webp", data.getvalue(), "image/webp"))]
+    response = client.post(f"/api/v1/gallery/albums/{album}/photos", files=part)
+    assert response.status_code == 422 and response.json()["error"]["code"] == "media_memory"
 
 
 def test_webp_header_size_is_read_without_decoding():
