@@ -157,6 +157,20 @@ def test_memory_is_checked_before_the_image_is_decoded(monkeypatch):
     assert error.value.code == "media_memory" and not loaded
 
 
+def test_file_size_is_checked_before_open_heif_reads_the_whole_file(monkeypatch):
+    from app.infrastructure import memory
+
+    monkeypatch.setattr(memory, "budget_bytes", lambda: 0)
+    opened = []
+    real_open = pillow_heif.open_heif
+    monkeypatch.setattr(
+        heif.pillow_heif, "open_heif", lambda *a, **k: opened.append(1) or real_open(*a, **k)
+    )
+    with pytest.raises(uploads.DomainError) as error:
+        uploads.inspect_image(io.BytesIO(heic()))
+    assert error.value.code == "media_memory" and not opened
+
+
 def test_every_heic_decode_holds_the_large_image_slot(client, monkeypatch):
     held = []
     real = pillow_heif.open_heif

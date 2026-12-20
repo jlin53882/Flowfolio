@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 
+import pytest
 from app.core.config import get_settings
 from PIL import Image
 
@@ -472,7 +473,8 @@ def test_budget_of_zero_is_not_the_fallback(monkeypatch):
     assert memory.budget_bytes() == 500
 
 
-def test_png_keeps_its_exif_date_even_when_memory_is_short(client, monkeypatch):
+@pytest.mark.parametrize("before_image_data", [True, False])
+def test_png_keeps_its_exif_date_even_when_memory_is_short(client, monkeypatch, before_image_data):
     from app.infrastructure import memory
 
     exif = Image.Exif()
@@ -480,14 +482,15 @@ def test_png_keeps_its_exif_date_even_when_memory_is_short(client, monkeypatch):
     png = io.BytesIO()
     Image.new("RGB", (300, 300)).save(png, format="PNG", exif=exif.tobytes())
     data = png.getvalue()
-    # Pillow 把 eXIf 放在影像資料之後；很多相機／工具放在之前，這時不必解碼就讀得到。
-    start = data.index(b"eXIf") - 4
-    chunk = data[start : start + 12 + int.from_bytes(data[start : start + 4], "big")]
-    data = data.replace(chunk, b"", 1)
-    first = data.index(b"IDAT") - 4
-    data = data[:first] + chunk + data[first:]
+    # Pillow 把 eXIf 放在影像資料之後（要解碼才讀得到）；很多相機／工具放在之前。兩種都要保住日期。
+    if before_image_data:
+        start = data.index(b"eXIf") - 4
+        chunk = data[start : start + 12 + int.from_bytes(data[start : start + 4], "big")]
+        data = data.replace(chunk, b"", 1)
+        first = data.index(b"IDAT") - 4
+        data = data[:first] + chunk + data[first:]
     album = client.post("/api/v1/gallery/albums", json={"name": "日期"}).json()["id"]
-    monkeypatch.setattr(memory, "budget_bytes", lambda: 1000)
+    monkeypatch.setattr(memory, "budget_bytes", lambda: 100_000)
     part = [("files", ("d.png", data, "image/png"))]
     added = client.post(f"/api/v1/gallery/albums/{album}/photos", files=part).json()["added"]
     assert added[0]["taken_date"] == "2020-01-02"

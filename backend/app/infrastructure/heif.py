@@ -121,6 +121,7 @@ def open_primary(source: BinaryIO | Path) -> Iterator[Image.Image]:
     """
     check_file_size(source)
     heif_mime(source)  # 每個入口（上傳驗證、縮圖、匯入）都先過品牌檢查
+    ensure_fits(file_size(source))  # open_heif 會整檔讀進記憶體，先確認放得下
     handle = source.open("rb") if isinstance(source, Path) else source
     container = primary = image = None
     try:

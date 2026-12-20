@@ -23,6 +23,7 @@ from ..core.config import Settings
 from ..core.errors import DomainError
 from .files import discard_files
 from .heif import (
+    file_size,
     heif_mime,
     is_heif_container,
     open_primary,
@@ -82,7 +83,41 @@ class StoredImage:
 def _exif_date(image: Image.Image) -> date | None:
     """讀拍攝日期（EXIF DateTimeOriginal，退而求其次用 DateTime）；讀不到回傳 None。"""
     try:
-        exif = image.getexif()
+        return _date_from_exif(image.getexif())
+    except (OSError, AttributeError):
+        return None
+
+
+def _png_exif_date(source: BinaryIO | Path) -> date | None:
+    """記憶體不夠整張解碼時，逐段掃 PNG 只取 eXIf 區塊（可能在影像資料之後）。"""
+    handle = source.open("rb") if isinstance(source, Path) else source
+    try:
+        handle.seek(8)
+        while header := handle.read(8):
+            if len(header) < 8:
+                return None
+            length, kind = int.from_bytes(header[:4], "big"), header[4:]
+            if kind == b"eXIf":
+                if length > 1024 * 1024:
+                    return None
+                exif = Image.Exif()
+                exif.load(handle.read(length))
+                return _date_from_exif(exif)
+            if kind == b"IEND":
+                return None
+            handle.seek(length + 4, 1)
+    except (OSError, ValueError, SyntaxError, KeyError):
+        return None
+    finally:
+        if isinstance(source, Path):
+            handle.close()
+        else:
+            source.seek(0)
+    return None
+
+
+def _date_from_exif(exif: Image.Exif) -> date | None:
+    try:
         raw = exif.get_ifd(ExifTags.IFD.Exif).get(ExifTags.Base.DateTimeOriginal)
         raw = raw or exif.get(ExifTags.Base.DateTime)
         if not raw:
@@ -109,10 +144,12 @@ def _verify(source: BinaryIO | Path) -> tuple[date | None, str]:
         estimate = decode_estimate(image)
         if mime != "image/png":  # PNG 只逐段核對，驗證本身不解碼
             ensure_fits(estimate)
+        else:  # verify() 會把單一區塊整段讀進記憶體，區塊最大就是整個檔案
+            ensure_fits(file_size(source))
         # 沒有 EXIF 的 PNG 讀拍攝日期時會整張解碼；記憶體不夠時寧可不讀日期。
         # PNG 已經帶有 EXIF 時不必解碼就讀得到。
         can_read = mime != "image/png" or "exif" in image.info or fits(estimate)
-        taken = _exif_date(image) if can_read else None
+        taken = _exif_date(image) if can_read else _png_exif_date(source)
         if mime == "image/webp":
             image.load()  # WebP 開檔就整份讀進記憶體；同一次開檔完成驗證，不要再開第二次
             return taken, mime
