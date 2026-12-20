@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -79,7 +80,7 @@ def heif_mime(source: BinaryIO | Path) -> str:
     major = box[8:12]
     brands = {major, *(box[at : at + 4] for at in range(16, length - 3, 4))}
     if brands & REFUSED_BRANDS:
-        raise ValueError("AVIF 不在支援範圍")
+        raise ValueError("不支援的相容品牌（AVIF 或影片）")
     for names, mime in (
         (HEIC_BRANDS, HEIC_MIME),
         (HEIC_SEQUENCE_BRANDS, HEIC_SEQUENCE_MIME),
@@ -131,7 +132,8 @@ def open_primary(source: BinaryIO | Path) -> Iterator[Image.Image]:
         declared = primary.size
         _check_pixels(*declared)  # 解碼前先看宣告的尺寸
         primary.load()
-        if primary.size != declared:  # 解碼後尺寸不同才重算；同尺寸不能把自己的配置再算一次
+        # 像素數不同才重算（寬高對調不算）；不能把自己的配置再算一次。
+        if math.prod(primary.size) != math.prod(declared):
             _check_pixels(*primary.size)
         image = primary.to_pillow()
         yield image

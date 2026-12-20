@@ -517,12 +517,26 @@ def test_webp_estimate_counts_the_compressed_file_too(client, monkeypatch):
     from app.infrastructure import memory
 
     data = io.BytesIO()
-    Image.new("RGB", (32, 32)).save(data, format="WEBP", exif=b"Exif\0\0" + b"0" * 200_000)
+    Image.new("RGB", (32, 32)).save(data, format="WEBP", icc_profile=b"0" * 200_000)
     album = client.post("/api/v1/gallery/albums", json={"name": "壓縮檔"}).json()["id"]
-    monkeypatch.setattr(memory, "budget_bytes", lambda: 100_000)  # 32×32 本身只要 16 KB
     part = [("files", ("m.webp", data.getvalue(), "image/webp"))]
+    url = f"/api/v1/gallery/albums/{album}/photos"
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "budget_bytes", lambda: 100_000)  # 32×32 本身只要 16 KB
+        response = client.post(url, files=part)
+        assert response.status_code == 422 and response.json()["error"]["code"] == "media_memory"
+    assert client.post(url, files=part).status_code == 201  # 預算正常就收
+
+
+def test_webp_with_unreadable_header_is_rejected_before_pillow_opens_it(client, monkeypatch):
+    from app.infrastructure import memory
+
+    broken = b"RIFF" + (100).to_bytes(4, "little") + b"WEBPVP8Z" + b"\0" * 100
+    album = client.post("/api/v1/gallery/albums", json={"name": "壞檔頭"}).json()["id"]
+    monkeypatch.setattr(memory, "budget_bytes", lambda: 0)
+    part = [("files", ("b.webp", broken, "image/webp"))]
     response = client.post(f"/api/v1/gallery/albums/{album}/photos", files=part)
-    assert response.status_code == 422 and response.json()["error"]["code"] == "media_memory"
+    assert response.status_code == 422 and response.json()["error"]["code"] == "invalid_media"
 
 
 def test_webp_header_size_is_read_without_decoding():

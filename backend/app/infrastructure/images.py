@@ -18,6 +18,7 @@ from typing import BinaryIO
 from PIL import Image, ImageOps
 
 from ..core.config import Settings
+from ..core.errors import DomainError
 from .heif import ICC_MAX_BYTES, file_size, is_heif_container, open_primary, read_head
 from .memory import (
     JPEG_BASELINE_BYTES_PER_PIXEL,
@@ -90,9 +91,13 @@ def decode_estimate(image: Image.Image) -> float:
 
 def ensure_webp_fits(source: BinaryIO | Path) -> None:
     """WebP 一開檔就整張配置，所以開檔前先用檔頭宣告的尺寸估計。"""
-    pixels = webp_pixels(read_head(source, 32))
-    if pixels:
-        ensure_fits(pixels * WEBP_BYTES_PER_PIXEL + file_size(source) * WEBP_FILE_FACTOR)
+    head = read_head(source, 32)
+    if not (head[:4] == b"RIFF" and head[8:12] == b"WEBP"):
+        return
+    pixels = webp_pixels(head)
+    if not pixels:  # 檔頭認得是 WebP 卻讀不出尺寸：不交給 Pillow（它會整檔讀進記憶體）
+        raise DomainError("WebP 檔頭損壞，無法讀出尺寸", 422, "invalid_media")
+    ensure_fits(pixels * WEBP_BYTES_PER_PIXEL + file_size(source) * WEBP_FILE_FACTOR)
 
 
 def variant_path(settings: Settings, media_id: str, variant: str) -> Path:

@@ -1377,19 +1377,22 @@ function openImageViewer(media, index, options = {}) {
     image.hidden = false;
     const loader = new Image();
     loader.src = viewUrl(item);
+    const attempt = (showImage.attempt = (showImage.attempt || 0) + 1); // 快速來回切換時，舊的回呼要忽略
+    notice.hidden = true;
     const finish = () => {
-      if (media[current] !== item) return;
+      if (media[current] !== item || showImage.attempt !== attempt) return;
+      image.hidden = false;
       image.src = loader.src;
       delete image.dataset.loading;
       if (media.length > 1) [1, -1].forEach((step) => { new Image().src = viewUrl(media[(current + step + media.length) % media.length]); });
     };
     // 預覽載入失敗（例如 HEIC 的預覽圖暫時產生不出來）：不要把失敗的網址放進畫面，改提示並提供原檔下載。
     const fail = () => {
-      if (media[current] !== item) return;
+      if (media[current] !== item || showImage.attempt !== attempt) return;
       delete image.dataset.loading;
       image.hidden = true;
       image.removeAttribute("src");
-      noticeText.textContent = "預覽圖暫時無法顯示，原檔完好，可以下載後查看。";
+      noticeText.textContent = "預覽圖暫時無法顯示，可以先下載原圖查看。";
       noticeLink.textContent = `下載原圖（${fileSizeText(item.size_bytes)}）`;
       noticeLink.href = item.url;
       noticeLink.setAttribute("download", item.original_name);

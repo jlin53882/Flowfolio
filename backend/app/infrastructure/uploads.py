@@ -133,8 +133,10 @@ def _log_rejected(source: BinaryIO | Path, error: Exception) -> None:
     except OSError:
         head = "（讀不到）"
     # 第三方例外文字可能含換行或很長，壓成單行再寫。
-    reason = " ".join(str(error).split())[:200]
-    logger.warning("圖片驗證失敗：%s：%s；檔頭 %s", type(error).__name__, reason, head)
+    reason = "".join(ch if ch.isprintable() else " " for ch in str(error))
+    reason = " ".join(reason.split())[:200]
+    code = getattr(error, "code", "")
+    logger.warning("圖片驗證失敗：%s %s：%s；檔頭 %s", type(error).__name__, code, reason, head)
 
 
 def inspect_image(source: BinaryIO | Path) -> tuple[date | None, str]:
