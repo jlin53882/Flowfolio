@@ -24,7 +24,7 @@
 | 單檔大小 | 512 MB（413 `file_too_large`），以 `file.size` 判斷 | `uploads.py` `MAX_FILE_BYTES` | 改程式 | 正常照片遠小於此 |
 | HEIC 單檔大小 | 64 MB（413），以實際位元組數判斷 | `heif.py` `HEIF_MAX_BYTES` | 改程式 | `open_heif` 會整份讀進記憶體，不建議放寬 |
 | 像素／邊長 | **無固定上限**；Pillow 的炸彈保護已關（`Image.MAX_IMAGE_PIXELS = None`） | `images.py` | — | 見下一列 |
-| 記憶體預算 | 估計用量 > 可用實體記憶體（含 cgroup）的 50% 時：WebP／HEIC 上傳回 422 `media_memory`、縮圖降級；取不到可用量時預算 1 GB；每像素估計 WebP 16、HEIC 8、PNG 8（縮圖另加副本）、漸進式 JPEG 6 | `memory.py` | 常數可改 | 伺服器記憶體小時預算會自動變小 |
+| 記憶體預算 | 估計用量 > 可用實體記憶體（含 cgroup）的 50% 時：WebP／HEIC 上傳回 422 `media_memory`、縮圖降級；取不到可用量時預算 1 GB；每像素估計 WebP 16（另加壓縮檔大小 × 2）、HEIC 8、PNG 8（縮圖另加副本）、漸進式 JPEG 6 | `memory.py` | 常數可改 | 伺服器記憶體小時預算會自動變小 |
 | 一次只解一張 | 大圖（>6400 萬像素 JPEG／PNG）、所有 WebP、所有 HEIC 共用一把鎖；上傳驗證單執行緒 | `images.py` `decode_slot`、`LARGE_PIXELS`；`uploads.py` `_inspector` | 改程式 | 必須維持單一 uvicorn worker |
 | HEIC 容器圖片數 | 最多 32 張（只用主圖） | `heif.py` `HEIF_MAX_IMAGES` | 改程式 | — |
 | 縮圖降級 | 解不開或預算不足：JPEG／PNG／WebP 回原圖（`no-store`）；HEIC 回 503 `preview_unavailable` | `api/image_response.py` | — | — |
