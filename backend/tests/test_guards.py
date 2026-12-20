@@ -363,3 +363,32 @@ def test_ci_has_ffmpeg_so_video_tests_are_not_skipped():
     if not os.environ.get("CI"):
         pytest.skip("只在 CI 檢查")
     assert shutil.which("ffmpeg") and shutil.which("ffprobe"), "CI 要安裝 ffmpeg"
+
+
+# ───────────── 圖片格式與解碼保護 ─────────────
+# HEIC 上線時的教訓：前後端各維護一份格式清單會漂移；全域註冊 HEIF 解碼器會讓
+# Image.open 的格式白名單失效；用固定像素上限擋圖會誤殺正常照片（改用記憶體預算）。
+def test_frontend_and_backend_accept_the_same_image_formats():
+    import re
+
+    from app.infrastructure.uploads import ALLOWED_TYPES, IMAGE_SUFFIXES
+
+    source = (APP.parents[1] / "frontend" / "src" / "uploads.js").read_text(encoding="utf-8")
+
+    def listed(name: str) -> set[str]:
+        body = re.search(rf"{name} = \[(.*?)\];", source, re.S).group(1)
+        return set(re.findall(r'"([^"]+)"', body))
+
+    assert listed("PHOTO_TYPES") == set(ALLOWED_TYPES), "前端 PHOTO_TYPES 與後端不一致"
+    assert listed("PHOTO_EXTENSIONS") == set(IMAGE_SUFFIXES), "前端 PHOTO_EXTENSIONS 與後端不一致"
+
+
+def test_app_code_keeps_image_decoding_explicit():
+    offenders = []
+    for path in APP.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "register_heif_opener" in text:
+            offenders.append(f"{path.name}: 不可全域註冊 HEIF，請用 heif.open_primary")
+        if "MAX_IMAGE_PIXELS" in text and "MAX_IMAGE_PIXELS = None" not in text:
+            offenders.append(f"{path.name}: 不可設固定像素上限，請用 memory.ensure_fits")
+    assert not offenders, "\n".join(offenders)
